@@ -1,5 +1,7 @@
 import random
+import uuid
 
+import plotly.graph_objects as go
 import streamlit as st
 
 
@@ -18,6 +20,9 @@ BUILDING_PLACES = [
     "동네 광장에 세울 만남의 표시탑",
     "놀이터 옆에 놓을 작은 전망대",
 ]
+MODE_FREE = "free"
+MODE_UNIQUE = "unique"
+SEARCH_NODE_LIMIT = 50000
 
 
 def create_structure(level, previous_structure=None):
@@ -88,20 +93,327 @@ def create_issue(level, structure, previous_issue=None):
     }
 
 
+def make_sum_condition(axis, index, total):
+    if axis == "row":
+        line_name = f"뒤에서 {index + 1}번째 줄"
+    else:
+        line_name = f"왼쪽에서 {index + 1}번째 칸"
+    return {
+        "kind": f"{axis}_sum",
+        "index": index,
+        "value": total,
+        "text": f"{line_name}에 쌓인 블록은 모두 {total}개입니다.",
+    }
+
+
+def make_cell_height_condition(row, column, height):
+    return {
+        "kind": "cell_height",
+        "row": row,
+        "column": column,
+        "value": height,
+        "text": (
+            f"뒤에서 {row + 1}번째 줄, 왼쪽에서 {column + 1}번째 칸은 "
+            f"{height}층입니다."
+        ),
+    }
+
+
+def evaluate_condition(building, condition):
+    """언어 조건 하나를 건축물 배열에 대해 독립적으로 판정한다."""
+    kind = condition["kind"]
+    if kind == "row_sum":
+        return sum(building[condition["index"]]) == condition["value"]
+    if kind == "column_sum":
+        column = condition["index"]
+        return sum(row[column] for row in building) == condition["value"]
+    if kind == "cell_height":
+        return building[condition["row"]][condition["column"]] == condition["value"]
+    if kind == "row_max_at_most":
+        return max(building[condition["index"]]) <= condition["value"]
+    if kind == "row_ends_equal":
+        row = building[condition["index"]]
+        return row[0] == row[-1]
+    raise ValueError(f"알 수 없는 건축 조건입니다: {kind}")
+
+
+def count_matching_buildings(structure, conditions, node_limit=SEARCH_NODE_LIMIT):
+    """관찰 도면과 조건을 만족하는 배열을 2개까지 탐색해 유일성을 판정한다."""
+    size = structure["size"]
+    height_limit = structure["height_limit"]
+    observations = structure["observations"]
+    top = observations["top"]
+    row_sums = {}
+    column_sums = {}
+    fixed_cells = {}
+
+    for condition in conditions:
+        if condition["kind"] == "row_sum":
+            row_sums[condition["index"]] = condition["value"]
+        elif condition["kind"] == "column_sum":
+            column_sums[condition["index"]] = condition["value"]
+        elif condition["kind"] == "cell_height":
+            fixed_cells[(condition["row"], condition["column"])] = condition["value"]
+
+    building = [
+        [0 if not top[row][column] else None for column in range(size)]
+        for row in range(size)
+    ]
+    cells = []
+    for row in range(size):
+        for column in range(size):
+            if not top[row][column]:
+                continue
+            maximum = min(
+                height_limit,
+                observations["front"][column],
+                observations["side"][size - 1 - row],
+            )
+            if maximum < 1:
+                return {"count": 0, "solutions": [], "complete": True, "nodes": 0}
+            fixed = fixed_cells.get((row, column))
+            if fixed is not None:
+                if fixed < 1 or fixed > maximum:
+                    return {"count": 0, "solutions": [], "complete": True, "nodes": 0}
+                building[row][column] = fixed
+            else:
+                cells.append((row, column, maximum))
+
+    cells.sort(key=lambda cell: cell[2])
+    solutions = []
+    nodes = 0
+    complete = True
+
+    def constraints_can_still_match():
+        for row in range(size):
+            values = [building[row][column] for column in range(size)]
+            target_max = observations["side"][size - 1 - row]
+            assigned = [value for value in values if value is not None]
+            open_cells = [
+                (row, column, maximum)
+                for cell_row, column, maximum in cells
+                if cell_row == row and building[row][column] is None
+            ]
+            if assigned and max(assigned) > target_max:
+                return False
+            if not any(value == target_max for value in assigned) and not any(
+                maximum >= target_max for _, _, maximum in open_cells
+            ):
+                return False
+            if row in row_sums:
+                current = sum(value for value in values if value is not None)
+                if current > row_sums[row] or current + sum(
+                    maximum for _, _, maximum in open_cells
+                ) < row_sums[row]:
+                    return False
+
+        for column in range(size):
+            values = [building[row][column] for row in range(size)]
+            target_max = observations["front"][column]
+            assigned = [value for value in values if value is not None]
+            open_cells = [
+                (row, column, maximum)
+                for row, cell_column, maximum in cells
+                if cell_column == column and building[row][column] is None
+            ]
+            if assigned and max(assigned) > target_max:
+                return False
+            if not any(value == target_max for value in assigned) and not any(
+                maximum >= target_max for _, _, maximum in open_cells
+            ):
+                return False
+            if column in column_sums:
+                current = sum(value for value in values if value is not None)
+                if current > column_sums[column] or current + sum(
+                    maximum for _, _, maximum in open_cells
+                ) < column_sums[column]:
+                    return False
+        return True
+
+    def search(cell_index):
+        nonlocal nodes, complete
+        if len(solutions) >= 2 or not complete:
+            return
+        nodes += 1
+        if nodes > node_limit:
+            complete = False
+            return
+        if not constraints_can_still_match():
+            return
+        if cell_index == len(cells):
+            candidate = [row[:] for row in building]
+            if all(evaluate_condition(candidate, condition) for condition in conditions):
+                solutions.append(candidate)
+            return
+
+        row, column, maximum = cells[cell_index]
+        for height in range(1, maximum + 1):
+            building[row][column] = height
+            search(cell_index + 1)
+            if len(solutions) >= 2 or not complete:
+                break
+        building[row][column] = None
+
+    search(0)
+    return {
+        "count": len(solutions),
+        "solutions": solutions,
+        "complete": complete,
+        "nodes": nodes,
+    }
+
+
+def create_unique_conditions(structure):
+    """생성된 도면과 조건으로 실제 유일해가 될 때까지 탐색해 확인한다."""
+    building = structure["heights"]
+    size = structure["size"]
+    conditions = [
+        make_sum_condition("row", row, sum(building[row]))
+        for row in range(size)
+    ] + [
+        make_sum_condition(
+            "column", column, sum(building[row][column] for row in range(size))
+        )
+        for column in range(size)
+    ]
+    occupied_cells = [
+        (row, column)
+        for row in range(size)
+        for column in range(size)
+        if building[row][column] > 0
+    ]
+    random.shuffle(occupied_cells)
+    fixed_cells = set()
+
+    while True:
+        result = count_matching_buildings(structure, conditions)
+        if result["complete"] and result["count"] == 1:
+            return conditions
+        if result["complete"] and result["count"] == 0:
+            raise RuntimeError("생성한 조건과 실제 건축물이 서로 맞지 않습니다.")
+
+        if result["count"] >= 2:
+            differing_cells = [
+                cell
+                for cell in occupied_cells
+                if result["solutions"][0][cell[0]][cell[1]]
+                != result["solutions"][1][cell[0]][cell[1]]
+                and cell not in fixed_cells
+            ]
+            next_cell = random.choice(differing_cells) if differing_cells else None
+        else:
+            next_cell = next(
+                (cell for cell in occupied_cells if cell not in fixed_cells), None
+            )
+        if next_cell is None:
+            raise RuntimeError("유일한 건축 의뢰를 만드는 데 실패했습니다.")
+        row, column = next_cell
+        fixed_cells.add(next_cell)
+        conditions.append(make_cell_height_condition(row, column, building[row][column]))
+
+
+def create_free_conditions(structure):
+    building = structure["heights"]
+    size = structure["size"]
+    candidates = [
+        make_sum_condition("row", row, sum(building[row]))
+        for row in range(size)
+    ] + [
+        make_sum_condition(
+            "column", column, sum(building[row][column] for row in range(size))
+        )
+        for column in range(size)
+    ]
+    for row in range(size):
+        if building[row][0] == building[row][-1]:
+            candidates.append(
+                {
+                    "kind": "row_ends_equal",
+                    "index": row,
+                    "text": f"뒤에서 {row + 1}번째 줄의 양쪽 끝 높이는 같습니다.",
+                }
+            )
+    random.shuffle(candidates)
+    return candidates[: min(3, len(candidates))]
+
+
+def validate_submission(building, issue):
+    """도면 세 종류와 각 언어 조건을 숨은 정답 비교 없이 확인한다."""
+    size = issue["size"]
+    height_limit = issue["height_limit"]
+    valid_shape = len(building) == size and all(len(row) == size for row in building)
+    valid_heights = valid_shape and all(
+        isinstance(height, int) and 0 <= height <= height_limit
+        for row in building
+        for height in row
+    )
+    if not valid_heights:
+        return {
+            "valid": False,
+            "views": {"정면도": False, "측면도": False, "평면도": False},
+            "conditions": [(condition["text"], False) for condition in issue["conditions"]],
+            "message": f"각 칸에는 0부터 {height_limit}까지의 정수를 입력해 주세요.",
+        }
+
+    actual = calculate_observations(building)
+    expected = issue["observations"]
+    view_results = {
+        "정면도": actual["front"] == expected["front"],
+        "측면도": actual["side"] == expected["side"],
+        "평면도": actual["top"] == expected["top"],
+    }
+    condition_results = [
+        (condition["text"], evaluate_condition(building, condition))
+        for condition in issue["conditions"]
+    ]
+    passed = all(view_results.values()) and all(
+        result for _, result in condition_results
+    )
+    return {
+        "valid": passed,
+        "views": view_results,
+        "conditions": condition_results,
+        "message": (
+            "모든 도면과 조건을 만족했어요!"
+            if passed
+            else "아직 맞지 않는 도면이나 조건이 있어요."
+        ),
+    }
+
+
 def receive_new_issue(level):
     """새 의뢰 버튼을 누른 경우에만 새 구조물과 의뢰를 저장한다."""
     previous_issue = st.session_state.get("current_issue")
     previous_structure = st.session_state.get("answer_structure")
     structure = create_structure(level, previous_structure)
     issue = create_issue(level, structure, previous_issue)
+    mode = st.session_state.get("selected_mode", MODE_FREE)
+    issue["mode"] = mode
+    issue["conditions"] = (
+        create_unique_conditions(structure)
+        if mode == MODE_UNIQUE
+        else create_free_conditions(structure)
+    )
+    issue["request_id"] = uuid.uuid4().hex
     st.session_state.answer_structure = structure
     st.session_state.current_issue = issue
+    st.session_state.validation_result = None
+
+
+def choose_mode(mode):
+    st.session_state.selected_mode = mode
+    st.session_state.screen = "difficulty"
 
 
 def choose_difficulty():
     st.session_state.selected_difficulty = st.session_state.difficulty_choice
     receive_new_issue(st.session_state.selected_difficulty)
-    st.session_state.screen = "studio"
+    st.session_state.screen = "request"
+
+
+def clear_validation():
+    st.session_state.validation_result = None
+
 
 def add_page_styles():
     st.markdown(
@@ -278,7 +590,81 @@ def add_page_styles():
             border-radius: .25rem .75rem .75rem .25rem;
             background: #fffaf0;
             color: #665a3e;
+            font-size: 1.05rem;
             line-height: 1.6;
+        }
+        .identity-card, .condition-card {
+            height: 100%;
+            padding: 1rem 1.1rem;
+            border: 1px solid #e5e9e2;
+            border-radius: .9rem;
+            background: rgba(255,255,255,.9);
+        }
+        .identity-label, .condition-label {
+            margin-bottom: .35rem;
+            color: #71817b;
+            font-size: .9rem;
+        }
+        .identity-value {
+            color: #29473d;
+            font-size: 1.2rem;
+            font-weight: 700;
+        }
+        .condition-value {
+            color: #29473d;
+            font-size: 1.35rem;
+            font-weight: 700;
+        }
+        .observation-help {
+            margin-bottom: .65rem;
+            color: #687870;
+            line-height: 1.6;
+        }
+        .design-blueprint {
+            height: 360px;
+            background-size: 32px 32px;
+        }
+        .design-preview {
+            min-height: 360px;
+        }
+        .unknown-model {
+            display: grid;
+            width: 168px;
+            height: 168px;
+            margin: .5rem auto;
+            place-items: center;
+            border: 1px solid #d5ded7;
+            border-radius: 1.1rem;
+            background: linear-gradient(145deg, #e6ece7, #dce5de);
+            box-shadow: 0 12px 28px rgba(39, 62, 53, .12);
+            color: #527362;
+            font-size: 4rem;
+            font-weight: 700;
+            filter: blur(.35px);
+        }
+        .unknown-caption {
+            color: #71817b;
+            text-align: center;
+        }
+        .direction-arrow {
+            margin: .35rem 0;
+            color: #527362;
+            font-size: 1rem;
+            font-weight: 700;
+            text-align: center;
+        }
+        .condition-list {
+            padding: 1rem 1.3rem;
+            border: 1px solid #e5e9e2;
+            border-radius: 1rem;
+            background: rgba(255,255,255,.9);
+            font-size: 1.02rem;
+            line-height: 1.9;
+        }
+        .editor-caption {
+            color: #71817b;
+            font-size: .82rem;
+            text-align: center;
         }
         div.stButton > button {
             min-height: 2.8rem;
@@ -369,14 +755,35 @@ def render_home():
                     unsafe_allow_html=True,
                 )
     st.write("")
-    st.button(
-        "건축 의뢰 시작하기  →",
-        type="primary",
-        use_container_width=True,
-        on_click=go_to,
-        args=("difficulty",),
-        key="start_request",
-    )
+    st.markdown("### 🧭 어떤 설계 모드로 시작할까요?")
+    free_column, unique_column = st.columns(2)
+    with free_column:
+        st.markdown(
+            '<div class="info-card"><div class="info-title">🎨 자유 설계 모드</div>'
+            '<div class="info-copy">관찰 도면과 조건을 만족하는 나만의 건축물을 설계해요.</div></div>',
+            unsafe_allow_html=True,
+        )
+        st.button(
+            "자유 설계 의뢰 받기  →",
+            use_container_width=True,
+            on_click=choose_mode,
+            args=(MODE_FREE,),
+            key="choose_free_mode",
+        )
+    with unique_column:
+        st.markdown(
+            '<div class="info-card"><div class="info-title">🔍 유일해 모드</div>'
+            '<div class="info-copy">모든 단서를 모아 정답이 하나뿐인 건축물을 찾아요.</div></div>',
+            unsafe_allow_html=True,
+        )
+        st.button(
+            "유일해 의뢰 받기  →",
+            type="primary",
+            use_container_width=True,
+            on_click=choose_mode,
+            args=(MODE_UNIQUE,),
+            key="choose_unique_mode",
+        )
 
 
 def render_difficulty():
@@ -384,7 +791,7 @@ def render_difficulty():
     st.markdown('<div class="section-kicker">STEP 01 · 도전 준비</div>', unsafe_allow_html=True)
     st.markdown('<div class="section-title">어떤 의뢰에 도전해 볼까요?</div>', unsafe_allow_html=True)
     st.markdown(
-        '<div class="muted-copy">원하는 난이도를 골라 주세요. 준비가 되면 설계실로 이동해요!</div>',
+        f'<div class="muted-copy">{("유일해 모드" if st.session_state.get("selected_mode") == MODE_UNIQUE else "자유 설계 모드")}에서 도전할 난이도를 골라 주세요.</div>',
         unsafe_allow_html=True,
     )
     columns = st.columns(3)
@@ -421,7 +828,7 @@ def render_difficulty():
         )
     with right:
         st.button(
-            "이 난이도로 설계실 가기  →",
+            "이 난이도로 의뢰 받기  →",
             type="primary",
             use_container_width=True,
             on_click=choose_difficulty,
@@ -429,109 +836,340 @@ def render_difficulty():
         )
 
 
-def render_height_observation(title, direction, heights):
+def render_height_observation(title, direction, heights, chart_key):
     st.markdown(f"#### {title}")
     st.caption(direction)
-    labels = " | ".join(f"**{index + 1}번째**" for index in range(len(heights)))
-    values = " | ".join(f"**{height}층**" for height in heights)
-    st.markdown(f"| {labels} |\n| {' | '.join([':---:'] * len(heights))} |\n| {values} |")
+    render_observation_grid(make_height_cells(heights), chart_key)
 
 
-def render_top_observation(top_view):
+def make_height_cells(heights):
+    top_level = max(heights, default=0)
+    return [
+        [height >= level for height in heights]
+        for level in range(top_level, 0, -1)
+    ]
+
+
+def render_top_observation(top_view, chart_key):
     st.markdown("#### 위에서 본 모습")
-    st.caption("앞쪽이 아래에 오도록 표시했어요. ■은 블록이 있는 칸, □은 비어 있는 칸이에요.")
-    grid = "\n".join(
-        "| " + " | ".join("■" if occupied else "□" for occupied in row) + " |"
-        for row in top_view
+    st.caption("앞쪽이 아래에 오도록 표시했어요. 색이 채워진 칸에 블록이 있어요.")
+    st.caption("뒤쪽")
+    render_observation_grid(make_top_cells(top_view), chart_key)
+    st.caption("앞쪽")
+
+
+def render_issue_observations(issue):
+    observations = issue["observations"]
+    if issue["mode"] == MODE_UNIQUE:
+        top_column = st.columns([1, 1, 1])[1]
+        with top_column:
+            st.markdown('<div class="direction-arrow">↓ 위에서 내려다보기</div>', unsafe_allow_html=True)
+            render_top_observation(observations["top"], "top_observation")
+        front_column, center_column, side_column = st.columns([1, 0.8, 1])
+        with front_column:
+            render_height_observation(
+                "정면도",
+                "앞쪽에서 바라보기 · 왼쪽에서 오른쪽 순서",
+                observations["front"],
+                "front_observation",
+            )
+            st.markdown('<div class="direction-arrow">정면에서 관찰 →</div>', unsafe_allow_html=True)
+        with center_column:
+            st.markdown('<div class="unknown-model">?</div>', unsafe_allow_html=True)
+            st.markdown('<div class="unknown-caption">미지의 건축물</div>', unsafe_allow_html=True)
+        with side_column:
+            render_height_observation(
+                "측면도",
+                "오른쪽에서 바라보기 · 앞쪽에서 뒤쪽 순서",
+                observations["side"],
+                "side_observation",
+            )
+            st.markdown('<div class="direction-arrow">← 오른쪽에서 관찰</div>', unsafe_allow_html=True)
+        return
+
+    front_column, side_column, top_column = st.columns(3)
+    with front_column:
+        render_height_observation(
+            "정면도",
+            "앞쪽에서 바라보기 · 왼쪽에서 오른쪽 순서",
+            observations["front"],
+            "front_observation",
+        )
+    with side_column:
+        render_height_observation(
+            "측면도",
+            "오른쪽에서 바라보기 · 앞쪽에서 뒤쪽 순서",
+            observations["side"],
+            "side_observation",
+        )
+    with top_column:
+        render_top_observation(observations["top"], "top_observation")
+
+
+def make_top_cells(top_view):
+    return [[bool(occupied) for occupied in row] for row in top_view]
+
+
+def build_observation_figure(cells):
+    """Plotly로 정사각형 블록 격자를 만들고 축과 그래프 장식을 숨긴다."""
+    row_count = len(cells)
+    column_count = len(cells[0]) if row_count else 0
+    figure = go.Figure(
+        go.Heatmap(
+            z=[[int(filled) for filled in row] for row in cells],
+            x=list(range(column_count)),
+            y=list(range(row_count)),
+            zmin=0,
+            zmax=1,
+            colorscale=[[0, "#ffffff"], [0.499, "#ffffff"], [0.5, "#80ad91"], [1, "#80ad91"]],
+            showscale=False,
+            xgap=3,
+            ygap=3,
+            hoverinfo="skip",
+        )
     )
-    separator = "| " + " | ".join([":---:"] * len(top_view)) + " |"
-    st.markdown(separator + "\n" + grid)
+    figure.update_layout(
+        width=max(180, column_count * 58 + 28),
+        height=max(110, row_count * 58 + 28),
+        margin={"l": 8, "r": 8, "t": 8, "b": 8},
+        paper_bgcolor="rgba(0,0,0,0)",
+        plot_bgcolor="#d6e0d8",
+        xaxis={
+            "visible": False,
+            "fixedrange": True,
+            "range": [-0.5, column_count - 0.5],
+            "constrain": "domain",
+        },
+        yaxis={
+            "visible": False,
+            "fixedrange": True,
+            "range": [row_count - 0.5, -0.5],
+            "scaleanchor": "x",
+            "scaleratio": 1,
+        },
+        showlegend=False,
+    )
+    return figure
 
 
-def render_studio():
+def render_observation_grid(cells, chart_key):
+    figure = build_observation_figure(cells)
+    st.plotly_chart(
+        figure,
+        width="content",
+        config={"displayModeBar": False, "staticPlot": True},
+        key=chart_key,
+    )
+
+
+def render_request():
     render_brand()
     issue = st.session_state.current_issue
     observations = issue["observations"]
-    st.markdown('<div class="section-kicker">STEP 02 · 나의 설계실</div>', unsafe_allow_html=True)
-    st.markdown('<div class="section-title">새 건축 의뢰가 도착했어요!</div>', unsafe_allow_html=True)
+    st.markdown('<div class="section-kicker">STEP 02 · 의뢰 확인</div>', unsafe_allow_html=True)
     st.markdown(
-        f'<div class="muted-copy">선택한 난이도: <b>{issue["level"]} 난이도</b> · 의뢰인의 단서를 살펴보세요.</div>',
+        '<div class="section-title">새로운 건축 의뢰가 도착했습니다!</div>',
         unsafe_allow_html=True,
     )
     st.markdown(
+        '<div class="muted-copy">의뢰 내용을 읽고 관찰 단서를 살펴본 다음, 건축을 시작해 보세요.</div>',
+        unsafe_allow_html=True,
+    )
+    mode_name = "유일해 모드 · 정밀 설계" if issue["mode"] == MODE_UNIQUE else "자유 설계 모드 · 창의 설계"
+    st.caption(mode_name)
+    identity_columns = st.columns(2)
+    identity = [
+        ("의뢰인", f'{issue["client"]} 님'),
+        ("선택한 난이도", f'{issue["level"]} 난이도'),
+    ]
+    for column, (label, value) in zip(identity_columns, identity):
+        with column:
+            st.markdown(
+                f"""
+                <div class="identity-card">
+                    <div class="identity-label">{label}</div>
+                    <div class="identity-value">{value}</div>
+                </div>
+                """,
+                unsafe_allow_html=True,
+            )
+
+    st.write("")
+    st.markdown("### 📋 건축 조건")
+    conditions = [
+        ("부지 크기", f'{issue["size"]} × {issue["size"]} 칸'),
+        ("최대 높이", f'{issue["height_limit"]}층'),
+        ("전체 블록 수", f'{observations["block_count"]}개'),
+    ]
+    condition_columns = st.columns(len(conditions))
+    for column, (label, value) in zip(condition_columns, conditions):
+        with column:
+            st.markdown(
+                f"""
+                <div class="condition-card">
+                    <div class="condition-label">{label}</div>
+                    <div class="condition-value">{value}</div>
+                </div>
+                """,
+                unsafe_allow_html=True,
+            )
+
+    st.write("")
+    st.markdown("### 💬 의뢰인의 설명")
+    st.markdown(
         f"""
         <div class="request-note">
-            <b>📬 의뢰인 {issue["client"]}님의 부탁</b><br>
+            안녕하세요, 의뢰인 {issue["client"]}입니다.
             {with_object_particle(issue["place"])} 쌓기나무로 만들어 주세요.
-            {issue["size"]}×{issue["size"]} 격자 안에서 각 칸을 {issue["height_limit"]}층까지 쌓을 수 있어요.
-            이번 건축물에서 가장 높은 곳은 {issue["actual_height"]}층이에요.
+            부지는 {issue["size"]}×{issue["size"]}칸이고, 높이는 최대 {issue["height_limit"]}층까지예요.
         </div>
         """,
         unsafe_allow_html=True,
     )
-    st.write("")
-    st.markdown("### 🔎 건축물 관찰 단서")
-    st.caption("아래 정보는 의뢰된 건축물을 바라본 결과예요. 이 단서들을 모아 전체 모양을 추리해 보세요.")
-    metrics = st.columns(2)
-    metrics[0].metric("격자 크기", f'{issue["size"]} × {issue["size"]}')
-    metrics[1].metric("전체 쌓기나무 수", f'{observations["block_count"]}개')
-    front_column, side_column = st.columns(2)
-    with front_column:
-        render_height_observation(
-            "정면에서 본 높이",
-            "정면에서 왼쪽부터 각 칸의 가장 높은 곳",
-            observations["front"],
-        )
-    with side_column:
-        render_height_observation(
-            "측면에서 본 높이",
-            "앞쪽에서 뒤쪽 순서로 각 줄의 가장 높은 곳",
-            observations["side"],
-        )
-    render_top_observation(observations["top"])
 
     st.write("")
-    st.markdown("### 🏗️ 건축 설계실")
-    plan_column, model_column = st.columns(2)
-    with plan_column:
-        st.markdown(
-            """
-            <div class="workspace-card">
-                <div class="info-title">📏 나의 설계판</div>
-                <div class="info-copy">격자에 쌓기나무를 배치하는 기능은 다음 단계에서 추가할 예정이에요.</div>
-                <div class="blueprint"></div>
-            </div>
-            """,
+    st.markdown("### 🔎 방향별 관찰 자료")
+    st.markdown(
+        '<div class="observation-help">블록 한 칸은 1층이에요. 정사각형의 개수와 색이 채워진 칸을 살펴보고 전체 구조를 추리해 보세요.</div>',
+        unsafe_allow_html=True,
+    )
+    render_issue_observations(issue)
+
+    st.write("")
+    st.markdown("### 🗒️ 의뢰인의 조건")
+    conditions = "".join(
+        f"<li>{condition['text']}</li>"
+        for condition in issue["conditions"]
+    )
+    st.markdown(
+        f'<div class="condition-list"><ol>{conditions}</ol></div>',
+        unsafe_allow_html=True,
+    )
+
+    st.write("")
+    again_column, design_column = st.columns(2)
+    with again_column:
+        st.button(
+            "🔄 의뢰 다시 받기",
+            use_container_width=True,
+            on_click=receive_new_issue,
+            args=(issue["level"],),
+            key="new_issue",
+        )
+    with design_column:
+        st.button(
+            "건축하러 가기  →",
+            type="primary",
+            use_container_width=True,
+            on_click=go_to,
+            args=("design",),
+            key="go_to_design",
+        )
+
+
+def render_design_studio():
+    render_brand()
+    issue = st.session_state.current_issue
+    st.markdown('<div class="section-kicker">STEP 03 · 나의 건축</div>', unsafe_allow_html=True)
+    st.markdown('<div class="section-title">건축 설계실</div>', unsafe_allow_html=True)
+    st.markdown(
+        f'<div class="muted-copy">{("유일해 모드" if issue["mode"] == MODE_UNIQUE else "자유 설계 모드")} · 각 칸의 블록 높이를 정해 의뢰를 완성해 보세요.</div>',
+        unsafe_allow_html=True,
+    )
+    summary_columns = st.columns(3)
+    summary = [
+        ("난이도", f'{issue["level"]} 난이도'),
+        ("부지 크기", f'{issue["size"]} × {issue["size"]} 칸'),
+        ("최대 높이", f'{issue["height_limit"]}층'),
+    ]
+    for column, (label, value) in zip(summary_columns, summary):
+        with column:
+            st.markdown(
+                f"""
+                <div class="condition-card">
+                    <div class="condition-label">{label}</div>
+                    <div class="condition-value">{value}</div>
+                </div>
+                """,
+                unsafe_allow_html=True,
+            )
+
+    st.write("")
+    st.markdown("### 🏗️ 나의 건축 공간")
+    st.markdown(
+        f'각 숫자는 그 칸에 쌓을 블록 층수예요. 0부터 {issue["height_limit"]}까지 입력할 수 있어요.',
+        help="맨 위 줄은 뒤쪽, 맨 아래 줄은 앞쪽이에요. 각 줄은 왼쪽에서 오른쪽으로 읽어요.",
+    )
+    st.caption("↑ 뒤쪽")
+    headers = st.columns([0.8] + [1] * issue["size"])
+    headers[0].markdown("<div class='editor-caption'>줄 위치</div>", unsafe_allow_html=True)
+    for column, header in enumerate(headers[1:], start=1):
+        header.markdown(
+            f"<div class='editor-caption'>왼쪽에서<br>{column}번째</div>",
             unsafe_allow_html=True,
         )
-    with model_column:
+    student_building = []
+    for row in range(issue["size"]):
+        columns = st.columns([0.8] + [1] * issue["size"])
+        row_label = "뒤" if row == 0 else "앞" if row == issue["size"] - 1 else "가운데"
+        columns[0].markdown(
+            f"<div class='editor-caption'>{row_label}<br>{row + 1}번째 줄</div>",
+            unsafe_allow_html=True,
+        )
+        building_row = []
+        for column in range(issue["size"]):
+            height = columns[column + 1].number_input(
+                f"뒤에서 {row + 1}번째 줄, 왼쪽에서 {column + 1}번째 칸",
+                min_value=0,
+                max_value=issue["height_limit"],
+                value=0,
+                step=1,
+                label_visibility="collapsed",
+                key=f'block_{issue["request_id"]}_{row}_{column}',
+                on_change=clear_validation,
+            )
+            building_row.append(height)
+        student_building.append(building_row)
+    st.caption("↓ 앞쪽")
+    st.session_state.user_building = student_building
+    block_count = sum(sum(row) for row in student_building)
+    st.metric("내가 쌓은 블록", f"{block_count}개")
+
+    st.write("")
+    if st.button(
+        "건축 완성하고 확인하기",
+        type="primary",
+        use_container_width=True,
+        key="check_building",
+    ):
+        st.session_state.validation_result = validate_submission(student_building, issue)
+
+    result = st.session_state.get("validation_result")
+    if result:
+        if result["valid"]:
+            st.success(result["message"])
+        else:
+            st.warning(result["message"])
+        st.markdown("#### 관찰 도면 확인")
+        for label, passed in result["views"].items():
+            st.write(f'{"✅" if passed else "🔎"} {label}: {"일치해요" if passed else "다시 살펴봐요"}')
+        st.markdown("#### 의뢰 조건 확인")
+        for index, (text, passed) in enumerate(result["conditions"], start=1):
+            st.write(f'{"✅" if passed else "🔎"} 조건 {index}: {text}')
+
+    with st.container(border=True):
+        st.markdown("#### 🧊 3D 미리 보기")
+        st.caption("입력한 배열을 회전 가능한 쌓기나무 모형으로 보는 기능은 다음 단계에서 추가할 예정이에요.")
         st.markdown(
-            """
-            <div class="workspace-card">
-                <div class="info-title">🧊 입체 미리 보기 공간</div>
-                <div class="info-copy">3D로 돌려 보는 기능은 다음 단계에서 추가할 예정이에요.</div>
-                <div class="preview">
-                    <div><span class="preview-icon">◇</span>나의 건축물을 여기에 보여 줄게요.</div>
-                </div>
-            </div>
-            """,
+            '<div class="preview design-preview"><div><span class="preview-icon">◇</span>3D 건축물 자리</div></div>',
             unsafe_allow_html=True,
         )
     st.write("")
     st.button(
-        "🎲 새로운 의뢰 받기",
-        type="primary",
-        use_container_width=True,
-        on_click=receive_new_issue,
-        args=(issue["level"],),
-        key="new_issue",
-    )
-    st.caption("새로고침해도 현재 의뢰는 그대로예요. 버튼을 누르면 새로운 의뢰가 도착해요.")
-    st.button(
-        "← 난이도 다시 고르기",
+        "← 의뢰서 다시 보기",
         on_click=go_to,
-        args=("difficulty",),
-        key="back_difficulty",
+        args=("request",),
+        key="back_to_request",
     )
 
 
@@ -545,11 +1183,14 @@ def main():
     add_page_styles()
     st.session_state.setdefault("screen", "home")
     st.session_state.setdefault("selected_difficulty", "하")
+    st.session_state.setdefault("selected_mode", MODE_FREE)
+    st.session_state.setdefault("validation_result", None)
 
     screens = {
         "home": render_home,
         "difficulty": render_difficulty,
-        "studio": render_studio,
+        "request": render_request,
+        "design": render_design_studio,
     }
     screens[st.session_state.screen]()
 
