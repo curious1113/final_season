@@ -6,9 +6,27 @@ import streamlit as st
 
 
 DIFFICULTIES = {
-    "하": {"description": "쌓기나무의 모양을 차근차근 살펴보며 시작해요.", "size": 3, "height": 2},
-    "중": {"description": "보이는 모습을 바탕으로 전체 모양을 생각해 봐요.", "size": 4, "height": 3},
-    "상": {"description": "더 많은 단서를 모아 숨은 공간까지 추리해 봐요.", "size": 5, "height": 4},
+    "하": {
+        "description": "쌓기나무의 모양을 차근차근 살펴보며 시작해요.",
+        "size": 3,
+        "height": 2,
+        "condition_range": (2, 3),
+        "complexity": "단순",
+    },
+    "중": {
+        "description": "보이는 모습을 바탕으로 전체 모양을 생각해 봐요.",
+        "size": 4,
+        "height": 3,
+        "condition_range": (4, 5),
+        "complexity": "응용",
+    },
+    "상": {
+        "description": "더 많은 단서를 모아 숨은 공간까지 추리해 봐요.",
+        "size": 5,
+        "height": 4,
+        "condition_range": (6, 9),
+        "complexity": "복합",
+    },
 }
 
 CLIENT_NAMES = ["김하늘", "이도윤", "박서윤", "최지호", "정다은", "윤시우", "한유진", "오민준"]
@@ -22,7 +40,7 @@ BUILDING_PLACES = [
 ]
 MODE_FREE = "free"
 MODE_UNIQUE = "unique"
-SEARCH_NODE_LIMIT = 50000
+SEARCH_NODE_LIMIT = 500000
 
 
 def create_structure(level, previous_structure=None):
@@ -125,6 +143,77 @@ def make_cell_height_condition(row, column, height):
     }
 
 
+def make_empty_cell_condition(row, column):
+    return {
+        "kind": "cell_empty",
+        "row": row,
+        "column": column,
+        "value": 0,
+        "text": (
+            f"앞에서 {row + 1}번째 줄, 왼쪽에서 {column + 1}번째 칸은 "
+            "비어 있어야 해요."
+        ),
+    }
+
+
+def make_occupied_cell_condition(row, column):
+    return {
+        "kind": "cell_occupied",
+        "row": row,
+        "column": column,
+        "value": 1,
+        "text": (
+            f"앞에서 {row + 1}번째 줄, 왼쪽에서 {column + 1}번째 칸에는 "
+            "블록이 있어야 해요."
+        ),
+    }
+
+
+def make_row_no_height_condition(row, height):
+    return {
+        "kind": "row_no_height",
+        "row": row,
+        "value": height,
+        "text": f"앞에서 {row + 1}번째 줄에는 {height}층짜리 블록이 없어야 해요.",
+    }
+
+
+def make_row_maximum_condition(row, height):
+    return {
+        "kind": "row_max_at_most",
+        "index": row,
+        "value": height,
+        "text": f"앞에서 {row + 1}번째 줄의 높이는 최대 {height}층이에요.",
+    }
+
+
+def make_row_ends_equal_condition(row):
+    return {
+        "kind": "row_ends_equal",
+        "index": row,
+        "text": f"앞에서 {row + 1}번째 줄의 양쪽 끝 높이는 같아요.",
+    }
+
+
+def make_left_right_symmetric_condition():
+    return {
+        "kind": "left_right_symmetric",
+        "text": "건축물의 왼쪽과 오른쪽 높이가 좌우로 거울처럼 같아요.",
+    }
+
+
+def make_highest_location_condition(location):
+    labels = {
+        "front": "가장 앞쪽 줄",
+        "back": "가장 뒤쪽 줄",
+    }
+    return {
+        "kind": "highest_location",
+        "location": location,
+        "text": f"가장 높은 블록은 {labels[location]}에 있어야 해요.",
+    }
+
+
 def evaluate_condition(building, condition):
     """언어 조건 하나를 건축물 배열에 대해 독립적으로 판정한다."""
     kind = condition["kind"]
@@ -140,6 +229,31 @@ def evaluate_condition(building, condition):
     if kind == "row_ends_equal":
         row = building[condition["index"]]
         return row[0] == row[-1]
+    if kind == "cell_empty":
+        return building[condition["row"]][condition["column"]] == 0
+    if kind == "cell_occupied":
+        return building[condition["row"]][condition["column"]] > 0
+    if kind == "row_no_height":
+        return condition["value"] not in building[condition["row"]]
+    if kind == "left_right_symmetric":
+        size = len(building)
+        return all(
+            building[row][column] == building[row][size - 1 - column]
+            for row in range(size)
+            for column in range(size)
+        )
+    if kind == "highest_location":
+        highest = max(map(max, building))
+        locations = [
+            (row, column)
+            for row in range(len(building))
+            for column in range(len(building[row]))
+            if building[row][column] == highest
+        ]
+        if condition["location"] == "front":
+            return all(row == 0 for row, _ in locations)
+        if condition["location"] == "back":
+            return all(row == len(building) - 1 for row, _ in locations)
     raise ValueError(f"알 수 없는 건축 조건입니다: {kind}")
 
 
@@ -152,6 +266,7 @@ def count_matching_buildings(structure, conditions, node_limit=SEARCH_NODE_LIMIT
     row_sums = {}
     column_sums = {}
     fixed_cells = {}
+    occupied_cells = set()
 
     for condition in conditions:
         if condition["kind"] == "row_sum":
@@ -160,6 +275,10 @@ def count_matching_buildings(structure, conditions, node_limit=SEARCH_NODE_LIMIT
             column_sums[condition["index"]] = condition["value"]
         elif condition["kind"] == "cell_height":
             fixed_cells[(condition["row"], condition["column"])] = condition["value"]
+        elif condition["kind"] == "cell_empty":
+            fixed_cells[(condition["row"], condition["column"])] = 0
+        elif condition["kind"] == "cell_occupied":
+            occupied_cells.add((condition["row"], condition["column"]))
 
     building = [
         [0 if not top[row][column] else None for column in range(size)]
@@ -179,9 +298,12 @@ def count_matching_buildings(structure, conditions, node_limit=SEARCH_NODE_LIMIT
                 return {"count": 0, "solutions": [], "complete": True, "nodes": 0}
             fixed = fixed_cells.get((row, column))
             if fixed is not None:
-                if fixed < 1 or fixed > maximum:
+                if fixed < 0 or fixed > maximum:
                     return {"count": 0, "solutions": [], "complete": True, "nodes": 0}
-                building[row][column] = fixed
+                if fixed == 0:
+                    building[row][column] = 0
+                else:
+                    building[row][column] = fixed
             else:
                 cells.append((row, column, maximum))
 
@@ -266,6 +388,7 @@ def count_matching_buildings(structure, conditions, node_limit=SEARCH_NODE_LIMIT
             candidate = [row[:] for row in building]
             if (
                 sum(map(sum, candidate)) == observations["block_count"]
+                and calculate_observations(candidate) == observations
                 and meets_height_rule(candidate, structure["level"])
                 and all(
                     evaluate_condition(candidate, condition)
@@ -296,49 +419,128 @@ def create_unique_conditions(structure):
     """생성된 도면과 조건으로 실제 유일해가 될 때까지 탐색해 확인한다."""
     building = structure["heights"]
     size = structure["size"]
-    conditions = [
-        make_sum_condition("row", row, sum(building[row]))
-        for row in range(size)
-    ] + [
-        make_sum_condition(
-            "column", column, sum(building[row][column] for row in range(size))
+    level = structure["level"]
+    minimum, maximum = DIFFICULTIES[level]["condition_range"]
+    conditions = []
+
+    if level == "하":
+        empty_cells = [
+            (row, column)
+            for row in range(size)
+            for column in range(size)
+            if building[row][column] == 0
+        ]
+        occupied_cells = [
+            (row, column)
+            for row in range(size)
+            for column in range(size)
+            if building[row][column] > 0
+        ]
+        if empty_cells:
+            row, column = random.choice(empty_cells)
+            conditions.append(make_empty_cell_condition(row, column))
+        if occupied_cells:
+            row, column = random.choice(occupied_cells)
+            conditions.append(make_occupied_cell_condition(row, column))
+        if len(occupied_cells) and len(conditions) < minimum:
+            row, column = random.choice(occupied_cells)
+            conditions.append(make_cell_height_condition(row, column, building[row][column]))
+
+    elif level == "중":
+        selected_rows = random.sample(range(size), k=min(2, size))
+        selected_columns = random.sample(range(size), k=min(2, size))
+        conditions.extend(
+            make_sum_condition("row", row, sum(building[row]))
+            for row in selected_rows
         )
-        for column in range(size)
-    ]
-    occupied_cells = [
+        conditions.extend(
+            make_sum_condition(
+                "column", column, sum(building[row][column] for row in range(size))
+            )
+            for column in selected_columns
+        )
+        occupied_cells = [
+            (row, column)
+            for row in range(size)
+            for column in range(size)
+            if building[row][column] > 0
+        ]
+        if occupied_cells:
+            row, column = random.choice(occupied_cells)
+            conditions.append(make_cell_height_condition(row, column, building[row][column]))
+        empty_cells = [
+            (row, column)
+            for row in range(size)
+            for column in range(size)
+            if building[row][column] == 0
+        ]
+        if empty_cells and len(conditions) < minimum:
+            row, column = random.choice(empty_cells)
+            conditions.append(make_empty_cell_condition(row, column))
+
+    else:
+        conditions.extend(
+            make_sum_condition("row", row, sum(building[row]))
+            for row in range(size)
+        )
+        conditions.extend(
+            make_sum_condition(
+                "column", column, sum(building[row][column] for row in range(size))
+            )
+            for column in range(size - 1)
+        )
+
+    # 관찰 도면과 조건이 여러 해를 만들면, 해당 해가 다른 위치를 설명하는 조건을 추가한다.
+    fixed_conditions = set()
+    all_cells = [
         (row, column)
         for row in range(size)
         for column in range(size)
-        if building[row][column] > 0
     ]
-    random.shuffle(occupied_cells)
-    fixed_cells = set()
-
-    while True:
+    while len(conditions) < maximum:
         result = count_matching_buildings(structure, conditions)
         if result["complete"] and result["count"] == 1:
-            return conditions
-        if result["complete"] and result["count"] == 0:
-            raise RuntimeError("생성한 조건과 실제 건축물이 서로 맞지 않습니다.")
+            break
+        if not result["complete"]:
+            raise RuntimeError("유일해 후보 탐색을 완료하지 못했습니다.")
+        if result["count"] == 0:
+            raise RuntimeError("생성한 조건과 관찰 도면이 서로 맞지 않습니다.")
 
-        if result["count"] >= 2:
-            differing_cells = [
-                cell
-                for cell in occupied_cells
-                if result["solutions"][0][cell[0]][cell[1]]
-                != result["solutions"][1][cell[0]][cell[1]]
-                and cell not in fixed_cells
-            ]
-            next_cell = random.choice(differing_cells) if differing_cells else None
-        else:
-            next_cell = next(
-                (cell for cell in occupied_cells if cell not in fixed_cells), None
+        differing_cells = [
+            cell
+            for cell in all_cells
+            if result["solutions"][0][cell[0]][cell[1]]
+            != result["solutions"][1][cell[0]][cell[1]]
+            and cell not in fixed_conditions
+        ]
+        if differing_cells:
+            row, column = random.choice(differing_cells)
+            fixed_conditions.add((row, column))
+            conditions.append(
+                make_cell_height_condition(row, column, building[row][column])
             )
-        if next_cell is None:
-            raise RuntimeError("유일한 건축 의뢰를 만드는 데 실패했습니다.")
-        row, column = next_cell
-        fixed_cells.add(next_cell)
-        conditions.append(make_cell_height_condition(row, column, building[row][column]))
+        else:
+            break
+
+    result = count_matching_buildings(structure, conditions)
+    if not result["complete"] or result["count"] != 1:
+        raise RuntimeError("정확히 하나의 정답을 만들 수 있는 조건이 부족합니다.")
+
+    # 최소화: 목표 범위의 최소 개수 이하로 줄이지 않으면서 불필요한 조건을 제거한다.
+    remove_order = list(range(len(conditions)))
+    random.shuffle(remove_order)
+    for index in remove_order:
+        if len(conditions) <= minimum:
+            break
+        candidate = [condition for i, condition in enumerate(conditions) if i != index]
+        candidate_result = count_matching_buildings(structure, candidate)
+        if candidate_result["complete"] and candidate_result["count"] == 1:
+            conditions = candidate
+
+    final_result = count_matching_buildings(structure, conditions)
+    if not final_result["complete"] or final_result["count"] != 1:
+        raise RuntimeError("조건 최소화 후 유일해 검증에 실패했습니다.")
+    return conditions
 
 
 def create_free_conditions(structure):
@@ -423,15 +625,28 @@ def receive_new_issue(level):
     """새 의뢰 버튼을 누른 경우에만 새 구조물과 의뢰를 저장한다."""
     previous_issue = st.session_state.get("current_issue")
     previous_structure = st.session_state.get("answer_structure")
-    structure = create_structure(level, previous_structure)
-    issue = create_issue(level, structure, previous_issue)
     mode = st.session_state.get("selected_mode", MODE_FREE)
+    structure = None
+    issue = None
+
+    for attempt in range(40):
+        structure = create_structure(level, previous_structure)
+        issue = create_issue(level, structure, previous_issue)
+        issue["mode"] = mode
+        if mode == MODE_UNIQUE:
+            try:
+                issue["conditions"] = create_unique_conditions(structure)
+                break
+            except RuntimeError:
+                previous_structure = structure
+                continue
+        else:
+            issue["conditions"] = create_free_conditions(structure)
+            break
+    else:
+        raise RuntimeError("유일한 정답을 가진 의뢰를 생성하지 못했습니다.")
+
     issue["mode"] = mode
-    issue["conditions"] = (
-        create_unique_conditions(structure)
-        if mode == MODE_UNIQUE
-        else create_free_conditions(structure)
-    )
     issue["request_id"] = uuid.uuid4().hex
     st.session_state.answer_structure = structure
     st.session_state.current_issue = issue
@@ -764,15 +979,44 @@ def add_page_styles():
         }
         div.stButton > button {
             min-height: 2.8rem;
+            border: 1px solid #aebcb4;
             border-radius: .75rem;
+            background: #edf1ed;
+            color: #203b35 !important;
             font-weight: 700;
+            box-shadow: 0 2px 8px rgba(35, 51, 47, .08);
+        }
+        div.stButton > button:hover {
+            border-color: #32644f;
+            background: #dde7df;
+            color: #203b35 !important;
+        }
+        div.stButton > button:focus-visible,
+        div.stButton > button:active {
+            outline: 3px solid rgba(50, 100, 79, .24);
+            outline-offset: 2px;
+            color: #203b35 !important;
+        }
+        div.stButton > button:disabled {
+            border-color: #d4dad6;
+            background: #eef0ee;
+            color: #8a948f !important;
+            box-shadow: none;
+            cursor: not-allowed;
         }
         div.stButton > button[kind="primary"] {
             border: 0;
             background: #32644f;
+            color: #ffffff !important;
         }
         div.stButton > button[kind="primary"]:hover {
             background: #244f3d;
+            color: #ffffff !important;
+        }
+        div.stButton > button[kind="primary"]:focus-visible,
+        div.stButton > button[kind="primary"]:active {
+            color: #ffffff !important;
+            outline-color: rgba(36, 79, 61, .35);
         }
         [data-testid="stRadio"] label {
             font-weight: 700;
@@ -899,6 +1143,7 @@ def render_difficulty():
                     <div class="difficulty-level">{level} 난이도</div>
                     <div class="difficulty-title">{level} 단계 건축 의뢰</div>
                     <div class="difficulty-copy">{settings["description"]}</div>
+                    <div class="difficulty-copy">조건 난이도: {settings["complexity"]} · 목표 조건 {settings["condition_range"][0]}~{settings["condition_range"][1]}개</div>
                 </div>
                 """,
                 unsafe_allow_html=True,
@@ -1028,6 +1273,192 @@ def build_observation_figure(cells):
         showlegend=False,
     )
     return figure
+
+
+def build_3d_building(building, uirevision="default-camera"):
+    """입력 배열의 각 높이만큼 동일한 정육면체 큐브를 하나씩 만든다."""
+    size = len(building)
+    traces = []
+    block_colors = ["#e6c27a", "#d8ad63", "#c79250", "#ad783f"]
+
+    for row in range(size):
+        for column in range(size):
+            height = building[row][column]
+            if height == 0:
+                continue
+            for level in range(height):
+                x = column
+                y = row
+                z = level
+                traces.append(
+                    go.Mesh3d(
+                        x=[x - 0.5, x + 0.5, x + 0.5, x - 0.5,
+                           x - 0.5, x + 0.5, x + 0.5, x - 0.5],
+                        y=[y - 0.5, y - 0.5, y + 0.5, y + 0.5,
+                           y - 0.5, y - 0.5, y + 0.5, y + 0.5],
+                        z=[z, z, z, z,
+                           z + 1, z + 1, z + 1, z + 1],
+                        i=[7, 0, 0, 0, 4, 4, 6, 6, 4, 0, 3, 2],
+                        j=[3, 4, 1, 2, 5, 6, 5, 2, 0, 1, 6, 3],
+                        k=[0, 7, 2, 3, 6, 7, 1, 1, 5, 5, 7, 6],
+                        color=block_colors[min(level, len(block_colors) - 1)],
+                        opacity=1,
+                        flatshading=True,
+                        hovertemplate=(
+                            f"앞에서 {row + 1}번째 줄"
+                            f"<br>왼쪽에서 {column + 1}번째 칸"
+                            f"<br>{level + 1}층"
+                            "<extra></extra>"
+                        ),
+                        showscale=False,
+                    )
+                )
+
+    figure = go.Figure(data=traces)
+    figure.update_layout(
+        height=560,
+        margin={"l": 10, "r": 10, "t": 38, "b": 10},
+        paper_bgcolor="#f4f7f2",
+        plot_bgcolor="#f4f7f2",
+        scene={
+            "xaxis": {
+                "visible": False,
+                "range": [-0.75, size - 0.25],
+            },
+            "yaxis": {
+                "visible": False,
+                "range": [-0.75, size - 0.25],
+            },
+            "zaxis": {
+                "visible": False,
+                "range": [-0.75, max(2, max(map(max, building)) + 0.75)],
+            },
+            "camera": {
+                "eye": {"x": 1.35, "y": -1.35, "z": 1.05},
+                "center": {"x": 0, "y": 0, "z": 0},
+                "up": {"x": 0, "y": 0, "z": 1},
+            },
+            "aspectmode": "cube",
+        },
+        legend={"visible": False},
+        uirevision=uirevision,
+        title={
+            "text": "실시간 쌓기나무 건축물",
+            "x": 0.5,
+            "font": {"size": 18, "color": "#29473d"},
+        },
+    )
+
+    blue = "#277da1"
+    green = "#43aa8b"
+    orange = "#f4a261"
+    center_x = (size - 1) / 2
+    center_y = (size - 1) / 2
+    top_z = max(2, max(map(max, building)) + 1)
+    arrow_z = min(top_z - 0.15, max(1.5, max(map(max, building)) + 0.35))
+
+    def add_direction_line(points_x, points_y, points_z, color, name):
+        figure.add_trace(
+            go.Scatter3d(
+                x=points_x,
+                y=points_y,
+                z=points_z,
+                mode="lines",
+                line={"color": color, "width": 7},
+                hovertemplate=f"{name}<extra></extra>",
+                showlegend=False,
+            )
+        )
+
+    add_direction_line(
+        [center_x, center_x],
+        [-0.75, size - 0.75],
+        [0.05, 0.05],
+        blue,
+        "앞·뒤 방향",
+    )
+    add_direction_line(
+        [-0.75, size - 0.75],
+        [center_y, center_y],
+        [0.05, 0.05],
+        green,
+        "왼쪽·오른쪽 방향",
+    )
+    add_direction_line(
+        [center_x, center_x],
+        [center_y, center_y],
+        [0, arrow_z],
+        orange,
+        "위쪽 방향",
+    )
+
+    cone_scale = 0.32
+    figure.add_trace(
+        go.Cone(
+            x=[center_x, center_x],
+            y=[-0.75, size - 0.75],
+            z=[0.05, 0.05],
+            u=[0, 0],
+            v=[1, -1],
+            w=[0, 0],
+            sizemode="absolute",
+            sizeref=cone_scale,
+            showscale=False,
+            colorscale=[[0, blue], [1, blue]],
+            showlegend=False,
+        )
+    )
+    figure.add_trace(
+        go.Cone(
+            x=[-0.75, size - 0.75],
+            y=[center_y, center_y],
+            z=[0.05, 0.05],
+            u=[1, -1],
+            v=[0, 0],
+            w=[0, 0],
+            sizemode="absolute",
+            sizeref=cone_scale,
+            showscale=False,
+            colorscale=[[0, green], [1, green]],
+            showlegend=False,
+        )
+    )
+    figure.add_trace(
+        go.Cone(
+            x=[center_x],
+            y=[center_y],
+            z=[arrow_z],
+            u=[0],
+            v=[0],
+            w=[1],
+            sizemode="absolute",
+            sizeref=cone_scale,
+            showscale=False,
+            colorscale=[[0, orange], [1, orange]],
+            showlegend=False,
+        )
+    )
+    figure.add_trace(
+        go.Scatter3d(
+            x=[center_x, center_x, -0.75, size - 0.75, center_x],
+            y=[-0.75, size - 0.75, center_y, center_y, center_y],
+            z=[0.25, 0.25, 0.25, 0.25, arrow_z + 0.25],
+            mode="text",
+            text=["앞쪽", "뒤쪽", "왼쪽", "오른쪽", "위쪽"],
+            textfont={
+                "size": 13,
+                "color": [blue, blue, green, green, orange],
+            },
+            showlegend=False,
+            hoverinfo="skip",
+        )
+    )
+
+    return figure
+
+
+def reset_3d_camera():
+    st.session_state.reset_3d_camera = uuid.uuid4().hex
 
 
 def render_observation_grid(cells, chart_key):
@@ -1234,11 +1665,28 @@ def render_design_studio():
     )
 
     with st.container(border=True):
-        st.markdown("#### 🧊 3D 미리 보기")
-        st.caption("입력한 배열을 3D 쌓기나무 모형으로 보는 기능은 다음 단계에서 추가할 예정이에요.")
-        st.markdown(
-            '<div class="preview design-preview"><div><span class="preview-icon">◇</span>3D 건축물 자리</div></div>',
-            unsafe_allow_html=True,
+        st.markdown("#### 🧊 실시간 3D 미리 보기")
+        st.caption("격자에 입력한 높이가 정육면체 블록으로 즉시 나타나요.")
+        model = build_3d_building(
+            student_building,
+            uirevision=st.session_state.reset_3d_camera,
+        )
+        st.plotly_chart(
+            model,
+            width="stretch",
+            config={
+                "scrollZoom": True,
+                "displayModeBar": True,
+                "doubleClick": "reset",
+                "modeBarButtonsToRemove": ["select2d", "lasso2d"],
+            },
+            key=f"building_3d_{issue['request_id']}",
+        )
+        st.button(
+            "제자리",
+            use_container_width=True,
+            on_click=reset_3d_camera,
+            key=f"reset_3d_{issue['request_id']}",
         )
     st.write("")
     st.button(
@@ -1302,6 +1750,7 @@ def main():
     st.session_state.setdefault("selected_difficulty", "하")
     st.session_state.setdefault("selected_mode", MODE_FREE)
     st.session_state.setdefault("validation_result", None)
+    st.session_state.setdefault("reset_3d_camera", "default-camera")
 
     screens = {
         "home": render_home,
