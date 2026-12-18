@@ -1003,13 +1003,46 @@ def choose_mode(mode):
 
 def enter_stage_three():
     completed = set(st.session_state.get("completed_stages", []))
-    if STAGE_FREE_BUILD not in completed or STAGE_UNIQUE_BUILD not in completed:
-        st.session_state.stage_access_message = "1단계와 2단계를 각각 한 문제 이상 성공해야 3단계에 들어갈 수 있어요."
-        st.session_state.screen = "home"
-        return
+    if not st.session_state.get("admin_authenticated", False):
+        if STAGE_FREE_BUILD not in completed or STAGE_UNIQUE_BUILD not in completed:
+            st.session_state.stage_access_message = "1단계와 2단계를 각각 한 문제 이상 성공해야 3단계에 들어갈 수 있어요."
+            st.session_state.screen = "home"
+            return
     st.session_state.current_stage = STAGE_COMPLETE_FREE
     st.session_state.stage_access_message = None
     st.session_state.screen = "stage3"
+
+
+def verify_admin_password(password):
+    """secrets에 설정된 비밀번호와만 비교하고 기본 비밀번호를 두지 않는다."""
+    try:
+        if "admin" in st.secrets:
+            configured = st.secrets["admin"].get("password")
+        else:
+            configured = st.secrets.get("admin_password")
+    except Exception:
+        configured = None
+    if not isinstance(configured, str) or not configured:
+        st.session_state.admin_error = "관리자 비밀번호가 설정되지 않았어요."
+        return
+    if password == configured:
+        st.session_state.admin_authenticated = True
+        st.session_state.admin_error = None
+        enter_stage_three()
+    else:
+        st.session_state.admin_authenticated = False
+        st.session_state.admin_error = "비밀번호가 올바르지 않아요."
+
+
+def toggle_admin_login():
+    st.session_state.admin_login_open = not st.session_state.get("admin_login_open", False)
+
+
+def logout_admin():
+    st.session_state.admin_authenticated = False
+    st.session_state.admin_login_open = False
+    st.session_state.admin_error = None
+    st.session_state.screen = "home"
 
 
 def choose_difficulty():
@@ -1033,6 +1066,12 @@ def increment_building_cell(request_id, row, column, height_limit):
         building[row][column] = (building[row][column] + 1) % (height_limit + 1)
     st.session_state.user_building = building
     st.session_state.validation_result = None
+
+
+def increment_stage3_cell(row, column):
+    building = [values[:] for values in st.session_state.stage3_building]
+    building[row][column] = (building[row][column] + 1) % 9
+    st.session_state.stage3_building = building
 
 
 def receive_next_issue(level):
@@ -1623,6 +1662,37 @@ def render_home():
             disabled=not stage3_unlocked,
         )
 
+    st.write("")
+    admin_left, admin_right = st.columns([1, 4])
+    with admin_left:
+        st.button(
+            "관리자 전환",
+            use_container_width=True,
+            on_click=toggle_admin_login,
+            key="toggle_admin_login",
+        )
+    with admin_right:
+        if st.session_state.get("admin_login_open", False):
+            password_columns = st.columns([3, 1])
+            with password_columns[0]:
+                password = st.text_input(
+                    "관리자 비밀번호",
+                    type="password",
+                    key="admin_password_input",
+                )
+            with password_columns[1]:
+                st.write("")
+                st.button(
+                    "확인",
+                    type="primary",
+                    use_container_width=True,
+                    on_click=verify_admin_password,
+                    args=(password,),
+                    key="verify_admin_password",
+                )
+            if st.session_state.get("admin_error"):
+                st.error(st.session_state.admin_error)
+
 
 def render_difficulty():
     render_brand()
@@ -1800,7 +1870,16 @@ def build_3d_building(building, uirevision="default-camera"):
     """입력 배열의 각 높이만큼 동일한 정육면체 큐브를 하나씩 만든다."""
     size = len(building)
     traces = []
-    block_colors = ["#e6c27a", "#d8ad63", "#c79250", "#ad783f"]
+    block_colors = [
+        "#ead49a",
+        "#dfbb78",
+        "#d39f61",
+        "#c58a4e",
+        "#b47640",
+        "#a26638",
+        "#90572f",
+        "#7f4928",
+    ]
 
     for row in range(size):
         for column in range(size):
@@ -2589,19 +2668,100 @@ def render_result():
 
 def render_stage_three():
     render_brand()
+    if st.session_state.get("admin_authenticated", False):
+        st.caption("🔐 관리자 모드")
     st.markdown('<div class="section-kicker">STEP 03 · 심화 활동</div>', unsafe_allow_html=True)
-    st.markdown('<div class="section-title">완전 자유 건축 준비실</div>', unsafe_allow_html=True)
+    st.markdown('<div class="section-title">나만의 건축하기</div>', unsafe_allow_html=True)
     st.markdown(
-        '<div class="muted-copy">1단계와 2단계를 모두 완료해 3단계가 열렸어요. 지금은 완전 자유 건축 기능을 준비하는 단계예요.</div>',
+        '<div class="muted-copy">8×8 격자에 높이를 자유롭게 설정해 나만의 건축물을 만들어 보세요.</div>',
         unsafe_allow_html=True,
     )
-    st.info("이 화면에서는 의뢰 조건이나 숨겨진 정답 없이 자유 건축 기능을 추후 추가할 예정이에요.")
-    st.button(
-        "처음으로",
-        use_container_width=True,
-        on_click=reset_to_home,
-        key="reset_home_stage3",
-    )
+    if "stage3_building" not in st.session_state:
+        st.session_state.stage3_building = [[0] * 8 for _ in range(8)]
+    building = st.session_state.stage3_building
+    st.markdown("### 🏗️ 나만의 건축 공간")
+    grid_column, model_column = st.columns([1, 1.35])
+    with grid_column:
+        st.markdown("#### 8×8 높이 격자")
+        st.caption("한 칸을 누르면 0부터 8층까지 순서대로 높이가 바뀌어요.")
+        headers = st.columns([0.8] + [1] * 8)
+        headers[0].markdown("<div class='grid-axis-label'>줄</div>", unsafe_allow_html=True)
+        for column, header in enumerate(headers[1:], start=1):
+            header.markdown(
+                f"<div class='grid-axis-label'>{column}</div>",
+                unsafe_allow_html=True,
+            )
+        for display_row in range(8):
+            row = 7 - display_row
+            columns = st.columns([0.8] + [1] * 8)
+            columns[0].markdown(
+                f"<div class='grid-axis-label'>앞에서<br>{row + 1}번째<br>줄</div>",
+                unsafe_allow_html=True,
+            )
+            for column in range(8):
+                height = building[row][column]
+                columns[column + 1].button(
+                    f"{height}",
+                    key=f"stage3_cell_{row}_{column}",
+                    help=f"앞에서 {row + 1}번째 줄, 왼쪽에서 {column + 1}번째 칸",
+                    on_click=increment_stage3_cell,
+                    args=(row, column),
+                )
+        block_count = sum(sum(row) for row in building)
+        st.metric("내가 쌓은 블록", f"{block_count}개")
+    with model_column:
+        st.markdown("#### 🧊 실시간 3D 미리 보기")
+        model = build_3d_building(
+            building,
+            uirevision=st.session_state.reset_3d_camera,
+        )
+        st.plotly_chart(
+            model,
+            width="stretch",
+            config={
+                "scrollZoom": True,
+                "displayModeBar": True,
+                "doubleClick": "reset",
+                "modeBarButtonsToRemove": ["select2d", "lasso2d"],
+            },
+            key="stage3_building_3d",
+        )
+        st.button(
+            "제자리",
+            use_container_width=True,
+            on_click=reset_3d_camera,
+            key="reset_stage3_3d",
+        )
+
+    st.write("")
+    st.markdown("### 작품 정보")
+    st.text_input("건축물 이름", key="stage3_building_name")
+    st.text_input("건축물의 용도", key="stage3_building_purpose")
+    st.text_area("설계 의도 및 설명", key="stage3_building_description", height=100)
+    st.session_state.stage3_work = {
+        "building": [row[:] for row in building],
+        "name": st.session_state.stage3_building_name,
+        "purpose": st.session_state.stage3_building_purpose,
+        "description": st.session_state.stage3_building_description,
+    }
+
+    action_columns = st.columns(2)
+    with action_columns[0]:
+        st.button(
+            "처음으로",
+            use_container_width=True,
+            on_click=reset_to_home,
+            key="reset_home_stage3",
+        )
+    with action_columns[1]:
+        if st.session_state.get("admin_authenticated", False):
+            st.button(
+                "관리자 모드 종료",
+                type="primary",
+                use_container_width=True,
+                on_click=logout_admin,
+                key="logout_admin",
+            )
 
 
 def main():
@@ -2623,6 +2783,19 @@ def main():
     st.session_state.setdefault("reset_3d_camera", "default-camera")
     st.session_state.setdefault("request_panel_open", False)
     st.session_state.setdefault("request_popup_open", False)
+    st.session_state.setdefault("admin_authenticated", False)
+    st.session_state.setdefault("admin_login_open", False)
+    st.session_state.setdefault("admin_error", None)
+    st.session_state.setdefault("stage3_building", [[0] * 8 for _ in range(8)])
+    st.session_state.setdefault("stage3_building_name", "")
+    st.session_state.setdefault("stage3_building_purpose", "")
+    st.session_state.setdefault("stage3_building_description", "")
+    st.session_state.setdefault("stage3_work", {
+        "building": [[0] * 8 for _ in range(8)],
+        "name": "",
+        "purpose": "",
+        "description": "",
+    })
 
     screens = {
         "home": render_home,
