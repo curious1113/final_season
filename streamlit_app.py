@@ -40,6 +40,9 @@ BUILDING_PLACES = [
 ]
 MODE_FREE = "free"
 MODE_UNIQUE = "unique"
+STAGE_FREE_BUILD = "1"
+STAGE_UNIQUE_BUILD = "2"
+STAGE_COMPLETE_FREE = "3"
 SEARCH_NODE_LIMIT = 500000
 
 
@@ -214,6 +217,29 @@ def make_highest_location_condition(location):
     }
 
 
+def make_block_count_condition(total):
+    return {
+        "kind": "block_count",
+        "value": total,
+        "text": f"전체 쌓기나무는 모두 {total}개를 사용해요.",
+    }
+
+
+def make_maximum_height_condition(height):
+    return {
+        "kind": "maximum_height",
+        "value": height,
+        "text": f"가장 높은 곳은 {height}층이에요.",
+    }
+
+
+def make_empty_area_condition():
+    return {
+        "kind": "has_empty",
+        "text": "건축물 안에 빈 공간이 하나 이상 있어야 해요.",
+    }
+
+
 def evaluate_condition(building, condition):
     """언어 조건 하나를 건축물 배열에 대해 독립적으로 판정한다."""
     kind = condition["kind"]
@@ -254,6 +280,12 @@ def evaluate_condition(building, condition):
             return all(row == 0 for row, _ in locations)
         if condition["location"] == "back":
             return all(row == len(building) - 1 for row, _ in locations)
+    if kind == "block_count":
+        return sum(sum(row) for row in building) == condition["value"]
+    if kind == "maximum_height":
+        return max(map(max, building)) == condition["value"]
+    if kind == "has_empty":
+        return any(height == 0 for row in building for height in row)
     raise ValueError(f"알 수 없는 건축 조건입니다: {kind}")
 
 
@@ -568,6 +600,59 @@ def create_free_conditions(structure):
     return candidates[: min(3, len(candidates))]
 
 
+def create_stage_free_request(structure):
+    """1단계 자유 건축: 필수 조건과 선택 보너스 조건을 분리해 만든다."""
+    level = structure["level"]
+    building = structure["heights"]
+    size = structure["size"]
+    observations = structure["observations"]
+    required_count = 3 if level == "하" else 4 if level == "중" else 4
+
+    required = [
+        make_block_count_condition(observations["block_count"]),
+        make_maximum_height_condition(structure["actual_height"]),
+    ]
+
+    occupied = [
+        (row, column)
+        for row in range(size)
+        for column in range(size)
+        if building[row][column] > 0
+    ]
+    empty = [
+        (row, column)
+        for row in range(size)
+        for column in range(size)
+        if building[row][column] == 0
+    ]
+    if empty:
+        row, column = random.choice(empty)
+        required.append(make_empty_cell_condition(row, column))
+    elif occupied:
+        row, column = random.choice(occupied)
+        required.append(make_cell_height_condition(row, column, building[row][column]))
+
+    if len(required) < required_count:
+        selected_rows = random.sample(range(size), k=min(size, required_count - len(required)))
+        for row in selected_rows:
+            required.append(make_sum_condition("row", row, sum(building[row])))
+
+    required = required[:required_count]
+    bonus_candidates = []
+    if empty:
+        bonus_candidates.append(make_empty_area_condition())
+    if level != "하" or size >= 3:
+        row = random.randrange(size)
+        bonus_candidates.append(make_row_ends_equal_condition(row))
+    if occupied:
+        row, column = random.choice(occupied)
+        bonus_candidates.append(make_cell_height_condition(row, column, building[row][column]))
+
+    random.shuffle(bonus_candidates)
+    bonus = bonus_candidates[: (1 if level == "하" else 2)]
+    return {"required": required, "bonus": bonus}
+
+
 def validate_submission(building, issue):
     """도면 세 종류와 각 언어 조건을 숨은 정답 비교 없이 확인한다."""
     size = issue["size"]
@@ -621,6 +706,48 @@ def validate_submission(building, issue):
     }
 
 
+def validate_free_stage_submission(building, issue):
+    """1단계 자유 건축: 기준 배열이 아니라 필수 조건만으로 성공을 판정한다."""
+    size = issue["size"]
+    height_limit = issue["height_limit"]
+    valid_shape = len(building) == size and all(len(row) == size for row in building)
+    valid_heights = valid_shape and all(
+        isinstance(height, int) and 0 <= height <= height_limit
+        for row in building
+        for height in row
+    )
+    if not valid_heights:
+        return {
+            "valid": False,
+            "required": [(condition["text"], False) for condition in issue["required_conditions"]],
+            "bonus": [(condition["text"], False) for condition in issue["bonus_conditions"]],
+            "height_rule": False,
+            "message": f"각 칸에는 0부터 {height_limit}까지의 정수를 입력해 주세요.",
+        }
+
+    height_rule = meets_height_rule(building, issue["level"])
+    required_results = [
+        (condition["text"], evaluate_condition(building, condition))
+        for condition in issue["required_conditions"]
+    ]
+    bonus_results = [
+        (condition["text"], evaluate_condition(building, condition))
+        for condition in issue["bonus_conditions"]
+    ]
+    passed = height_rule and all(result for _, result in required_results)
+    return {
+        "valid": passed,
+        "required": required_results,
+        "bonus": bonus_results,
+        "height_rule": height_rule,
+        "message": (
+            "모든 필수 조건을 만족했어요!"
+            if passed
+            else "아직 맞지 않는 필수 조건이 있어요."
+        ),
+    }
+
+
 def receive_new_issue(level):
     """새 의뢰 버튼을 누른 경우에만 새 구조물과 의뢰를 저장한다."""
     previous_issue = st.session_state.get("current_issue")
@@ -641,7 +768,12 @@ def receive_new_issue(level):
                 previous_structure = structure
                 continue
         else:
-            issue["conditions"] = create_free_conditions(structure)
+            free_request = create_stage_free_request(structure)
+            issue["required_conditions"] = free_request["required"]
+            issue["bonus_conditions"] = free_request["bonus"]
+            issue["conditions"] = (
+                free_request["required"] + free_request["bonus"]
+            )
             break
     else:
         raise RuntimeError("유일한 정답을 가진 의뢰를 생성하지 못했습니다.")
@@ -658,10 +790,14 @@ def receive_new_issue(level):
     st.session_state.validation_result = None
     st.session_state.request_panel_open = False
     st.session_state.request_popup_open = False
+    st.session_state.request_checklist = {}
 
 
 def choose_mode(mode):
     st.session_state.selected_mode = mode
+    st.session_state.current_stage = (
+        STAGE_FREE_BUILD if mode == MODE_FREE else STAGE_UNIQUE_BUILD
+    )
     st.session_state.screen = "difficulty"
 
 
@@ -688,13 +824,49 @@ def receive_next_issue(level):
 def submit_building():
     issue = st.session_state.current_issue
     building = st.session_state.user_building
-    st.session_state.validation_result = validate_submission(building, issue)
+    if issue["mode"] == MODE_FREE:
+        st.session_state.validation_result = validate_free_stage_submission(
+            building, issue
+        )
+    else:
+        st.session_state.validation_result = validate_submission(building, issue)
+    if st.session_state.validation_result["valid"]:
+        completed = set(st.session_state.get("completed_stages", []))
+        completed.add(
+            STAGE_FREE_BUILD
+            if issue["mode"] == MODE_FREE
+            else STAGE_UNIQUE_BUILD
+        )
+        st.session_state.completed_stages = sorted(completed)
     st.session_state.screen = "result"
 
 
 def return_to_design():
     st.session_state.validation_result = None
     st.session_state.screen = "design"
+
+
+def reset_to_home():
+    st.session_state.screen = "home"
+    st.session_state.selected_mode = MODE_FREE
+    st.session_state.selected_difficulty = "하"
+    st.session_state.current_stage = STAGE_FREE_BUILD
+    st.session_state.completed_stages = []
+    st.session_state.answer_structure = None
+    st.session_state.current_issue = None
+    st.session_state.user_building = []
+    st.session_state.user_building_request_id = None
+    st.session_state.validation_result = None
+    st.session_state.request_panel_open = False
+    st.session_state.request_popup_open = False
+    st.session_state.request_checklist = {}
+    st.session_state.reset_3d_camera = uuid.uuid4().hex
+
+
+def retry_current_issue():
+    level = st.session_state.selected_difficulty
+    receive_new_issue(level)
+    st.session_state.screen = "request"
 
 
 def add_page_styles():
@@ -1068,6 +1240,35 @@ def add_page_styles():
         [data-testid="stRadio"] label {
             font-weight: 700;
         }
+        [data-testid="stRadio"] > div {
+            gap: .65rem;
+        }
+        [data-testid="stCheckbox"] {
+            min-height: 2.8rem;
+            padding: .35rem .55rem;
+            border: 1px solid #dfe7e1;
+            border-radius: .65rem;
+            background: #f8faf7;
+        }
+        [data-testid="stCheckbox"] label {
+            width: 100%;
+            min-height: 2.2rem;
+            align-items: center;
+            color: #29473d;
+            font-size: 1rem;
+            cursor: pointer;
+        }
+        [data-testid="stMetric"] label,
+        [data-testid="stMetricLabel"] {
+            color: #000000 !important;
+            font-size: 1.12rem;
+            font-weight: 800;
+        }
+        [data-testid="stMetricValue"],
+        [data-testid="stMetricValue"] * {
+            color: #000000 !important;
+            font-weight: 800;
+        }
         @media (max-width: 700px) {
             .hero-art { right: 3%; bottom: 2%; opacity: .45; }
             .hero { padding: 2rem 1.4rem; }
@@ -1142,16 +1343,16 @@ def render_home():
                     unsafe_allow_html=True,
                 )
     st.write("")
-    st.markdown("### 🧭 어떤 설계 모드로 시작할까요?")
-    free_column, unique_column = st.columns(2)
+    st.markdown("### 🧭 3단계 건축 프로그램")
+    free_column, unique_column, locked_column = st.columns(3)
     with free_column:
         st.markdown(
-            '<div class="info-card"><div class="info-title">🎨 자유 설계 모드</div>'
-            '<div class="info-copy">관찰 도면과 조건을 만족하는 나만의 건축물을 설계해요.</div></div>',
+            '<div class="info-card"><div class="info-title">1단계 자유 건축</div>'
+            '<div class="info-copy">필수 조건을 모두 만족하는 여러 모양을 자유롭게 설계해요.</div></div>',
             unsafe_allow_html=True,
         )
         st.button(
-            "자유 설계 의뢰 받기  →",
+            "1단계 자유 건축 시작  →",
             use_container_width=True,
             on_click=choose_mode,
             args=(MODE_FREE,),
@@ -1159,17 +1360,29 @@ def render_home():
         )
     with unique_column:
         st.markdown(
-            '<div class="info-card"><div class="info-title">🔍 유일해 모드</div>'
-            '<div class="info-copy">모든 단서를 모아 정답이 하나뿐인 건축물을 찾아요.</div></div>',
+            '<div class="info-card"><div class="info-title">2단계 조건 건축</div>'
+            '<div class="info-copy">도면과 조건을 분석해 정답이 하나뿐인 건축물을 찾아요.</div></div>',
             unsafe_allow_html=True,
         )
         st.button(
-            "유일해 의뢰 받기  →",
+            "2단계 조건 건축 시작  →",
             type="primary",
             use_container_width=True,
             on_click=choose_mode,
             args=(MODE_UNIQUE,),
             key="choose_unique_mode",
+        )
+    with locked_column:
+        st.markdown(
+            '<div class="info-card"><div class="info-title">3단계 완전 자유 건축</div>'
+            '<div class="info-copy">1·2단계를 완료한 뒤 이름과 설계 의도를 발표하는 심화 단계예요.</div></div>',
+            unsafe_allow_html=True,
+        )
+        st.button(
+            "추후 공개 예정",
+            use_container_width=True,
+            disabled=True,
+            key="stage_complete_locked",
         )
 
 
@@ -1177,8 +1390,9 @@ def render_difficulty():
     render_brand()
     st.markdown('<div class="section-kicker">STEP 01 · 도전 준비</div>', unsafe_allow_html=True)
     st.markdown('<div class="section-title">어떤 의뢰에 도전해 볼까요?</div>', unsafe_allow_html=True)
+    stage_name = "2단계 조건 건축" if st.session_state.get("selected_mode") == MODE_UNIQUE else "1단계 자유 건축"
     st.markdown(
-        f'<div class="muted-copy">{("유일해 모드" if st.session_state.get("selected_mode") == MODE_UNIQUE else "자유 설계 모드")}에서 도전할 난이도를 골라 주세요.</div>',
+        f'<div class="muted-copy">{stage_name}에서 도전할 난이도를 골라 주세요.</div>',
         unsafe_allow_html=True,
     )
     columns = st.columns(3)
@@ -1204,6 +1418,10 @@ def render_difficulty():
         index=default_index,
         horizontal=True,
         key="difficulty_choice",
+    )
+    st.markdown(
+        f'<div class="request-panel-summary">선택됨: {st.session_state.difficulty_choice} 난이도 · 격자 {DIFFICULTIES[st.session_state.difficulty_choice]["size"]}×{DIFFICULTIES[st.session_state.difficulty_choice]["size"]} · 최대 {DIFFICULTIES[st.session_state.difficulty_choice]["height"]}층</div>',
+        unsafe_allow_html=True,
     )
     left, right = st.columns([1, 2])
     with left:
@@ -1360,6 +1578,39 @@ def build_3d_building(building, uirevision="default-camera"):
                         showscale=False,
                     )
                 )
+                cube_vertices = [
+                    (x - 0.5, y - 0.5, z),
+                    (x + 0.5, y - 0.5, z),
+                    (x + 0.5, y + 0.5, z),
+                    (x - 0.5, y + 0.5, z),
+                    (x - 0.5, y - 0.5, z + 1),
+                    (x + 0.5, y - 0.5, z + 1),
+                    (x + 0.5, y + 0.5, z + 1),
+                    (x - 0.5, y + 0.5, z + 1),
+                ]
+                edge_pairs = [
+                    (0, 1), (1, 2), (2, 3), (3, 0),
+                    (4, 5), (5, 6), (6, 7), (7, 4),
+                    (0, 4), (1, 5), (2, 6), (3, 7),
+                ]
+                for start, end in edge_pairs:
+                    start_vertex = cube_vertices[start]
+                    end_vertex = cube_vertices[end]
+                    traces.append(
+                        go.Scatter3d(
+                            x=[start_vertex[0], end_vertex[0]],
+                            y=[start_vertex[1], end_vertex[1]],
+                            z=[start_vertex[2], end_vertex[2]],
+                            mode="lines",
+                            line={
+                                "color": "#785b3a",
+                                "width": 2,
+                                "dash": "dot",
+                            },
+                            hoverinfo="skip",
+                            showlegend=False,
+                        )
+                    )
 
     figure = go.Figure(data=traces)
     figure.update_layout(
@@ -1520,6 +1771,14 @@ def open_request_popup():
 
 def close_request_popup():
     st.session_state.request_popup_open = False
+    st.rerun()
+
+
+def set_request_checklist(key, checked=None):
+    checklist = st.session_state.setdefault("request_checklist", {})
+    if checked is None:
+        checked = st.session_state.get(key, False)
+    checklist[key] = bool(checked)
 
 
 def render_observation_grid(cells, chart_key):
@@ -1589,8 +1848,17 @@ def render_request_details(issue, key_prefix):
         )
     st.write("")
     st.markdown("### 건축 조건")
-    for index, condition in enumerate(issue["conditions"], start=1):
-        st.markdown(f"{index}. {condition['text']}")
+    if issue["mode"] == MODE_FREE:
+        st.markdown("**필수 조건**")
+        for index, condition in enumerate(issue["required_conditions"], start=1):
+            st.markdown(f"{index}. {condition['text']}")
+        if issue["bonus_conditions"]:
+            st.markdown("**추가 도전 조건**")
+            for index, condition in enumerate(issue["bonus_conditions"], start=1):
+                st.markdown(f"+{index}. {condition['text']}")
+    else:
+        for index, condition in enumerate(issue["conditions"], start=1):
+            st.markdown(f"{index}. {condition['text']}")
 
 
 @st.dialog("건축 의뢰서", width="large", dismissible=True, on_dismiss=close_request_popup)
@@ -1601,9 +1869,13 @@ def render_request_popup():
     st.write("")
     st.markdown("### 조건 확인 체크리스트")
     for index, condition in enumerate(issue["conditions"], start=1):
+        checklist_key = f"request_check_{request_id}_{index}"
         st.checkbox(
             condition["text"],
-            key=f"request_check_{request_id}_{index}",
+            value=st.session_state.request_checklist.get(checklist_key, False),
+            key=checklist_key,
+            on_change=set_request_checklist,
+            args=(checklist_key,),
         )
     st.button(
         "닫기",
@@ -1667,7 +1939,7 @@ def render_request():
         '<div class="muted-copy">의뢰 내용을 읽고 관찰 단서를 살펴본 다음, 건축을 시작해 보세요.</div>',
         unsafe_allow_html=True,
     )
-    mode_name = "유일해 모드 · 정밀 설계" if issue["mode"] == MODE_UNIQUE else "자유 설계 모드 · 창의 설계"
+    mode_name = "2단계 조건 건축 · 정밀 설계" if issue["mode"] == MODE_UNIQUE else "1단계 자유 건축 · 조건형 자유 설계"
     st.caption(mode_name)
     identity_columns = st.columns(2)
     identity = [
@@ -1729,17 +2001,32 @@ def render_request():
 
     st.write("")
     st.markdown("### 🗒️ 의뢰인의 조건")
-    conditions = "".join(
-        f"<li>{condition['text']}</li>"
-        for condition in issue["conditions"]
-    )
-    st.markdown(
-        f'<div class="condition-list"><ol>{conditions}</ol></div>',
-        unsafe_allow_html=True,
-    )
+    if issue["mode"] == MODE_FREE:
+        required = "".join(
+            f"<li>{condition['text']}</li>"
+            for condition in issue["required_conditions"]
+        )
+        bonus = "".join(
+            f"<li>{condition['text']}</li>"
+            for condition in issue["bonus_conditions"]
+        )
+        st.markdown(
+            f'<div class="condition-list"><b>필수 조건</b><ol>{required}</ol>'
+            f'<b>추가 도전 조건</b><ol>{bonus}</ol></div>',
+            unsafe_allow_html=True,
+        )
+    else:
+        conditions = "".join(
+            f"<li>{condition['text']}</li>"
+            for condition in issue["conditions"]
+        )
+        st.markdown(
+            f'<div class="condition-list"><ol>{conditions}</ol></div>',
+            unsafe_allow_html=True,
+        )
 
     st.write("")
-    again_column, design_column = st.columns(2)
+    again_column, design_column, retry_column, reset_column = st.columns(4)
     with again_column:
         st.button(
             "🔄 의뢰 다시 받기",
@@ -1757,6 +2044,20 @@ def render_request():
             args=("design",),
             key="go_to_design",
         )
+    with retry_column:
+        st.button(
+            "다시 도전하기",
+            use_container_width=True,
+            on_click=retry_current_issue,
+            key="retry_from_request",
+        )
+    with reset_column:
+        st.button(
+            "처음으로",
+            use_container_width=True,
+            on_click=reset_to_home,
+            key="reset_home_request",
+        )
 
 
 def render_design_studio():
@@ -1765,7 +2066,7 @@ def render_design_studio():
     st.markdown('<div class="section-kicker">STEP 03 · 나의 건축</div>', unsafe_allow_html=True)
     st.markdown('<div class="section-title">건축 설계실</div>', unsafe_allow_html=True)
     st.markdown(
-        f'<div class="muted-copy">{("유일해 모드" if issue["mode"] == MODE_UNIQUE else "자유 설계 모드")} · 각 칸의 블록 높이를 정해 의뢰를 완성해 보세요.</div>',
+        f'<div class="muted-copy">{("2단계 조건 건축" if issue["mode"] == MODE_UNIQUE else "1단계 자유 건축")} · 각 칸의 블록 높이를 정해 의뢰를 완성해 보세요.</div>',
         unsafe_allow_html=True,
     )
     render_request_panel(issue)
@@ -1876,12 +2177,29 @@ def render_design_studio():
             key=f"reset_3d_{issue['request_id']}",
         )
     st.write("")
-    st.button(
-        "← 의뢰서 다시 보기",
-        on_click=go_to,
-        args=("request",),
-        key="back_to_request",
-    )
+    request_column, retry_column, reset_column = st.columns(3)
+    with request_column:
+        st.button(
+            "← 의뢰서 다시 보기",
+            use_container_width=True,
+            on_click=go_to,
+            args=("request",),
+            key="back_to_request",
+        )
+    with retry_column:
+        st.button(
+            "다시 도전하기",
+            use_container_width=True,
+            on_click=retry_current_issue,
+            key="retry_from_design",
+        )
+    with reset_column:
+        st.button(
+            "처음으로",
+            use_container_width=True,
+            on_click=reset_to_home,
+            key="reset_home_design",
+        )
 
 
 def render_result():
@@ -1895,18 +2213,27 @@ def render_result():
     else:
         st.warning("조금 더 확인해 봐요. 아래 결과를 보고 다시 설계할 수 있어요.")
 
-    st.markdown("### 관찰 도면 확인")
-    for label, passed in result["views"].items():
-        st.write(f'{"✅" if passed else "🔎"} {label}: {"통과" if passed else "다시 살펴보기"}')
     st.write(
-        f'{"✅" if result["height_rule"] else "🔎"} 높이 조건: '
-        f'{"통과" if result["height_rule"] else "2층 이상 블록이 필요한 난이도인지 확인해 주세요."}'
+        f'{"✅" if result["height_rule"] else "🔎"} 난이도별 높이 조건: '
+        f'{"통과" if result["height_rule"] else "중·상 난이도는 2층 이상 블록이 필요해요."}'
     )
-    st.markdown("### 의뢰인의 조건 확인")
-    for index, (text, passed) in enumerate(result["conditions"], start=1):
-        st.write(f'{"✅" if passed else "🔎"} 조건 {index}: {text}')
+    if issue["mode"] == MODE_FREE:
+        st.markdown("### 필수 조건")
+        for index, (text, passed) in enumerate(result["required"], start=1):
+            st.write(f'{"✅" if passed else "🔎"} 필수 조건 {index}: {text}')
+        if result["bonus"]:
+            st.markdown("### 추가 도전 달성")
+            for index, (text, passed) in enumerate(result["bonus"], start=1):
+                st.write(f'{"⭐" if passed else "⚪"} 보너스 {index}: {text}')
+    else:
+        st.markdown("### 관찰 도면 확인")
+        for label, passed in result["views"].items():
+            st.write(f'{"✅" if passed else "🔎"} {label}: {"통과" if passed else "다시 살펴보기"}')
+        st.markdown("### 의뢰인의 조건 확인")
+        for index, (text, passed) in enumerate(result["conditions"], start=1):
+            st.write(f'{"✅" if passed else "🔎"} 조건 {index}: {text}')
 
-    retry_column, next_column = st.columns(2)
+    retry_column, next_column, reset_column, challenge_column = st.columns(4)
     with retry_column:
         st.button(
             "다시 건축하기",
@@ -1923,6 +2250,20 @@ def render_result():
             args=(issue["level"],),
             key="next_issue",
         )
+    with reset_column:
+        st.button(
+            "처음으로",
+            use_container_width=True,
+            on_click=reset_to_home,
+            key="reset_home_result",
+        )
+    with challenge_column:
+        st.button(
+            "다시 도전하기",
+            use_container_width=True,
+            on_click=retry_current_issue,
+            key="retry_new_request",
+        )
 
 
 def main():
@@ -1936,6 +2277,9 @@ def main():
     st.session_state.setdefault("screen", "home")
     st.session_state.setdefault("selected_difficulty", "하")
     st.session_state.setdefault("selected_mode", MODE_FREE)
+    st.session_state.setdefault("current_stage", STAGE_FREE_BUILD)
+    st.session_state.setdefault("completed_stages", [])
+    st.session_state.setdefault("request_checklist", {})
     st.session_state.setdefault("validation_result", None)
     st.session_state.setdefault("reset_3d_camera", "default-camera")
     st.session_state.setdefault("request_panel_open", False)
