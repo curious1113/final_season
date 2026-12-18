@@ -45,6 +45,12 @@ STAGE_UNIQUE_BUILD = "2"
 STAGE_COMPLETE_FREE = "3"
 SEARCH_NODE_LIMIT = 500000
 
+STAGE1_DIFFICULTIES = {
+    "하": {"size": 4, "height": 2, "occupied_height": 2},
+    "중": {"size": 5, "height": 3, "occupied_height": None},
+    "상": {"size": 6, "height": 4, "occupied_height": None},
+}
+
 
 def create_structure(level, previous_structure=None):
     """난이도에 맞는 쌓기나무 구조를 만들고 관찰 정보를 계산한다."""
@@ -763,6 +769,168 @@ def validate_free_stage_submission(building, issue):
     }
 
 
+def isometric_projection_signature(building):
+    """사선 관찰에서 드러나는 앞면·오른쪽면·윗면 정보만으로 그림을 비교한다."""
+    size = len(building)
+    front = [max(building[row][column] for row in range(size)) for column in range(size)]
+    right = [max(building[row][column] for column in range(size)) for row in range(size)]
+    top = [[int(height > 0) for height in row] for row in building]
+    visible_top = [
+        (row, column, building[row][column])
+        for row in range(size)
+        for column in range(size)
+        if building[row][column] > 0
+        and (
+            row == size - 1
+            or column == size - 1
+            or building[row + 1][column] < building[row][column]
+            or building[row][column + 1] < building[row][column]
+        )
+    ]
+    return {
+        "front": tuple(front),
+        "right": tuple(right),
+        "top": tuple(tuple(row) for row in top),
+        "visible_top": tuple(visible_top),
+    }
+
+
+def count_stage1_drawing_alternatives(answer, node_limit=200000):
+    """사선 그림과 같은 시각 정보를 만드는 다른 높이 배열을 찾는다."""
+    size = len(answer)
+    maximum = max(map(max, answer))
+    target_signature = isometric_projection_signature(answer)
+    alternatives = []
+    nodes = 0
+    complete = True
+
+    if size == 4:
+        import itertools
+        for heights in itertools.product((0, 2), repeat=size * size):
+            candidate = [
+                list(heights[row * size:(row + 1) * size])
+                for row in range(size)
+            ]
+            if max(map(max, candidate)) == 2 and candidate != answer:
+                if isometric_projection_signature(candidate) == target_signature:
+                    alternatives.append(candidate)
+                    break
+            nodes += 1
+            if nodes >= node_limit:
+                complete = False
+                break
+    else:
+        rng = random.Random(100000 + size * 1000)
+        for _ in range(node_limit):
+            candidate = [
+                [
+                    0 if rng.random() < 0.12 else rng.randint(1, maximum)
+                    for _ in range(size)
+                ]
+                for _ in range(size)
+            ]
+            if candidate != answer and max(map(max, candidate)) == maximum:
+                if isometric_projection_signature(candidate) == target_signature:
+                    alternatives.append(candidate)
+                    break
+            nodes += 1
+
+    return {
+        "count": len(alternatives),
+        "alternatives": alternatives,
+        "complete": complete,
+        "nodes": nodes,
+    }
+
+
+def create_stage1_drawing_issue(level, previous_issue=None):
+    """도면 연습하기 전용 정답 구조와 유일한 사선 그림을 생성한다."""
+    settings = STAGE1_DIFFICULTIES[level]
+    size = settings["size"]
+    maximum = settings["height"]
+
+    for attempt in range(120):
+        building = [[0 for _ in range(size)] for _ in range(size)]
+        if level == "하":
+            for row in range(size):
+                for column in range(size):
+                    building[row][column] = 2 if random.random() < 0.72 else 0
+            if max(map(max, building)) != 2:
+                continue
+        elif level == "중":
+            for row in range(size):
+                for column in range(size):
+                    building[row][column] = random.randint(1, 3)
+                    if random.random() < 0.12:
+                        building[row][column] = 0
+            if set(value for row in building for value in row) - {0} != {1, 2, 3}:
+                continue
+            if max(map(max, building)) != 3:
+                continue
+        else:
+            for row in range(size):
+                for column in range(size):
+                    building[row][column] = random.randint(1, 4)
+                    if random.random() < 0.10:
+                        building[row][column] = 0
+            used = set(value for row in building for value in row) - {0}
+            if not used or 4 not in used:
+                continue
+            if 1 not in used or 2 not in used or 3 not in used:
+                continue
+
+        if previous_issue and building == previous_issue.get("answer"):
+            continue
+
+        structure = {
+            "level": level,
+            "size": size,
+            "height_limit": maximum,
+            "actual_height": maximum,
+            "heights": building,
+            "observations": calculate_observations(building),
+        }
+        alternatives = count_stage1_drawing_alternatives(
+            building,
+            node_limit=65536 if level == "하" else 500,
+        )
+        if alternatives["count"] == 0:
+            return {
+                "activity_type": "drawing",
+                "level": level,
+                "size": size,
+                "height_limit": maximum,
+                "answer": building,
+                "answer_observations": structure["observations"],
+                "drawing_signature": isometric_projection_signature(building),
+                "observations": structure["observations"],
+            }
+
+    raise RuntimeError("유일한 사선 도면 문제를 생성하지 못했습니다.")
+
+
+def validate_stage1_drawing(building, issue):
+    """도면 연습하기는 모든 칸의 높이가 정답 배열과 정확히 같은지만 검증한다."""
+    answer = issue["answer"]
+    size = issue["size"]
+    mismatches = []
+    if len(building) != size or any(len(row) != size for row in building):
+        return {
+            "valid": False,
+            "mismatches": [],
+            "message": "격자 크기가 의뢰와 같지 않아요.",
+        }
+    for row in range(size):
+        for column in range(size):
+            if building[row][column] != answer[row][column]:
+                mismatches.append((row, column, answer[row][column], building[row][column]))
+    return {
+        "valid": len(mismatches) == 0,
+        "mismatches": mismatches,
+        "message": "모든 칸의 높이를 정확히 맞혔어요!" if not mismatches else "빨간 칸의 높이를 다시 확인해 주세요.",
+    }
+
+
 def receive_new_issue(level):
     """새 의뢰 버튼을 누른 경우에만 새 구조물과 의뢰를 저장한다."""
     previous_issue = st.session_state.get("current_issue")
@@ -772,10 +940,10 @@ def receive_new_issue(level):
     issue = None
 
     for attempt in range(40):
-        structure = create_structure(level, previous_structure)
-        issue = create_issue(level, structure, previous_issue)
-        issue["mode"] = mode
         if mode == MODE_UNIQUE:
+            structure = create_structure(level, previous_structure)
+            issue = create_issue(level, structure, previous_issue)
+            issue["mode"] = mode
             try:
                 issue["conditions"] = create_unique_conditions(structure)
                 break
@@ -783,13 +951,25 @@ def receive_new_issue(level):
                 previous_structure = structure
                 continue
         else:
-            free_request = create_stage_free_request(structure)
-            issue["required_conditions"] = free_request["required"]
-            issue["bonus_conditions"] = free_request["bonus"]
-            issue["conditions"] = (
-                free_request["required"] + free_request["bonus"]
-            )
-            break
+            try:
+                issue = create_stage1_drawing_issue(level, previous_issue)
+                issue["mode"] = mode
+                issue["client"] = random.choice(CLIENT_NAMES)
+                issue["place"] = random.choice(BUILDING_PLACES)
+                issue["required_conditions"] = []
+                issue["bonus_conditions"] = []
+                issue["conditions"] = []
+                structure = {
+                    "level": level,
+                    "size": issue["size"],
+                    "height_limit": issue["height_limit"],
+                    "actual_height": issue["actual_height"] if "actual_height" in issue else max(map(max, issue["answer"])),
+                    "heights": issue["answer"],
+                    "observations": issue["observations"],
+                }
+                break
+            except RuntimeError:
+                continue
     else:
         raise RuntimeError("유일한 정답을 가진 의뢰를 생성하지 못했습니다.")
 
@@ -810,7 +990,7 @@ def receive_new_issue(level):
 
 def choose_mode(mode):
     if mode == MODE_UNIQUE and STAGE_FREE_BUILD not in st.session_state.get("completed_stages", []):
-        st.session_state.stage_access_message = "1단계 자유 건축에서 한 문제 이상 성공하면 2단계에 들어갈 수 있어요."
+        st.session_state.stage_access_message = "도면 연습하기에서 한 문제 이상 성공하면 2단계에 들어갈 수 있어요."
         st.session_state.screen = "home"
         return
     st.session_state.selected_mode = mode
@@ -842,7 +1022,15 @@ def increment_building_cell(request_id, row, column, height_limit):
     if st.session_state.get("user_building_request_id") != request_id:
         return
     building = [values[:] for values in st.session_state.user_building]
-    building[row][column] = (building[row][column] + 1) % (height_limit + 1)
+    issue = st.session_state.get("current_issue")
+    if (
+        issue
+        and issue.get("activity_type") == "drawing"
+        and issue["level"] == "하"
+    ):
+        building[row][column] = 0 if building[row][column] == 2 else 2
+    else:
+        building[row][column] = (building[row][column] + 1) % (height_limit + 1)
     st.session_state.user_building = building
     st.session_state.validation_result = None
 
@@ -855,7 +1043,11 @@ def receive_next_issue(level):
 def submit_building():
     issue = st.session_state.current_issue
     building = st.session_state.user_building
-    if issue["mode"] == MODE_FREE:
+    if issue.get("activity_type") == "drawing":
+        st.session_state.validation_result = validate_stage1_drawing(
+            building, issue
+        )
+    elif issue["mode"] == MODE_FREE:
         st.session_state.validation_result = validate_free_stage_submission(
             building, issue
         )
@@ -1387,12 +1579,12 @@ def render_home():
     with free_column:
         status = "완료" if stage1_done else "이용 가능"
         st.markdown(
-            '<div class="info-card"><div class="info-title">1단계 자유 건축</div>'
-            f'<div class="info-copy">상태: {status}<br>필수 조건을 모두 만족하는 여러 모양을 자유롭게 설계해요.</div></div>',
+            '<div class="info-card"><div class="info-title">1단계 도면 연습하기</div>'
+            f'<div class="info-copy">상태: {status}<br>사선 그림을 보고 쌓기나무의 높이를 격자에 표현해요.</div></div>',
             unsafe_allow_html=True,
         )
         st.button(
-            "1단계 자유 건축 시작  →" if not stage1_done else "1단계 다시 이용하기  →",
+            "도면 연습하기 시작  →" if not stage1_done else "도면 연습하기 다시 이용  →",
             use_container_width=True,
             on_click=choose_mode,
             args=(MODE_FREE,),
@@ -1436,37 +1628,55 @@ def render_difficulty():
     render_brand()
     st.markdown('<div class="section-kicker">STEP 01 · 도전 준비</div>', unsafe_allow_html=True)
     st.markdown('<div class="section-title">어떤 의뢰에 도전해 볼까요?</div>', unsafe_allow_html=True)
-    stage_name = "2단계 조건 건축" if st.session_state.get("selected_mode") == MODE_UNIQUE else "1단계 자유 건축"
+    stage_name = "2단계 조건 건축" if st.session_state.get("selected_mode") == MODE_UNIQUE else "1단계 도면 연습하기"
     st.markdown(
         f'<div class="muted-copy">{stage_name}에서 도전할 난이도를 골라 주세요.</div>',
         unsafe_allow_html=True,
     )
     columns = st.columns(3)
-    for column, (level, settings) in zip(columns, DIFFICULTIES.items()):
+    is_drawing_stage = st.session_state.get("selected_mode") == MODE_FREE
+    level_settings = STAGE1_DIFFICULTIES if is_drawing_stage else DIFFICULTIES
+    for column, (level, settings) in zip(columns, level_settings.items()):
+        if is_drawing_stage:
+            detail = (
+                "모든 점유 칸은 2층이에요."
+                if level == "하"
+                else "1~3층을 관찰해요."
+                if level == "중"
+                else "1~4층과 가려진 블록을 관찰해요."
+            )
+            complexity = "배치 관찰"
+            if level == "중":
+                complexity = "높이 차이 관찰"
+            if level == "상":
+                complexity = "가려진 부분 추리"
+        else:
+            detail = f'{settings["complexity"]} · 목표 조건 {settings["condition_range"][0]}~{settings["condition_range"][1]}개'
+            complexity = settings["complexity"]
         with column:
             st.markdown(
                 f"""
                 <div class="difficulty-card">
                     <div class="difficulty-level">{level} 난이도</div>
                     <div class="difficulty-title">{level} 단계 건축 의뢰</div>
-                    <div class="difficulty-copy">{settings["description"]}</div>
-                    <div class="difficulty-copy">조건 난이도: {settings["complexity"]} · 목표 조건 {settings["condition_range"][0]}~{settings["condition_range"][1]}개</div>
+                    <div class="difficulty-copy">{detail}</div>
+                    <div class="difficulty-copy">격자 {settings["size"]}×{settings["size"]} · 최대 {settings["height"]}층 · {complexity}</div>
                 </div>
                 """,
                 unsafe_allow_html=True,
             )
     saved_level = st.session_state.get("selected_difficulty", "하")
-    default_index = list(DIFFICULTIES).index(saved_level)
+    default_index = list(level_settings).index(saved_level)
     st.radio(
         "도전할 난이도",
-        options=list(DIFFICULTIES),
+        options=list(level_settings),
         format_func=lambda level: f"{level} 난이도",
         index=default_index,
         horizontal=True,
         key="difficulty_choice",
     )
     st.markdown(
-        f'<div class="request-panel-summary">선택됨: {st.session_state.difficulty_choice} 난이도 · 격자 {DIFFICULTIES[st.session_state.difficulty_choice]["size"]}×{DIFFICULTIES[st.session_state.difficulty_choice]["size"]} · 최대 {DIFFICULTIES[st.session_state.difficulty_choice]["height"]}층</div>',
+        f'<div class="request-panel-summary">선택됨: {st.session_state.difficulty_choice} 난이도 · 격자 {level_settings[st.session_state.difficulty_choice]["size"]}×{level_settings[st.session_state.difficulty_choice]["size"]} · 최대 {level_settings[st.session_state.difficulty_choice]["height"]}층</div>',
         unsafe_allow_html=True,
     )
     left, right = st.columns([1, 2])
@@ -1857,8 +2067,9 @@ def render_request_details(issue, key_prefix):
         ("난이도", f'{issue["level"]}'),
         ("부지", f'{issue["size"]}×{issue["size"]}'),
         ("최대 높이", f'{issue["height_limit"]}층'),
-        ("전체 블록", f'{observations["block_count"]}개'),
     ]
+    if issue.get("activity_type") != "drawing":
+        condition_values.append(("전체 블록", f'{observations["block_count"]}개'))
     for column, (label, value) in zip(condition_columns, condition_values):
         with column:
             st.markdown(
@@ -1871,6 +2082,22 @@ def render_request_details(issue, key_prefix):
                 unsafe_allow_html=True,
             )
     st.write("")
+    if issue.get("activity_type") == "drawing":
+        st.markdown("### 사선 그림")
+        st.caption("앞쪽과 오른쪽 면이 보이는 기본 시점입니다.")
+        drawing = build_3d_building(
+            issue["answer"],
+            uirevision=f'drawing_{issue["request_id"]}',
+        )
+        st.plotly_chart(
+            drawing,
+            width="stretch",
+            config={"scrollZoom": True, "displayModeBar": True},
+            key=f"{key_prefix}_drawing",
+        )
+        st.markdown("### 도면 연습 과제")
+        st.markdown("격자에 각 칸의 쌓기나무 높이를 입력한 뒤 제출해 주세요.")
+        return
     st.markdown("### 관찰 도면")
     view_columns = st.columns(3)
     with view_columns[0]:
@@ -1985,7 +2212,7 @@ def render_request():
         '<div class="muted-copy">의뢰 내용을 읽고 관찰 단서를 살펴본 다음, 건축을 시작해 보세요.</div>',
         unsafe_allow_html=True,
     )
-    mode_name = "2단계 조건 건축 · 정밀 설계" if issue["mode"] == MODE_UNIQUE else "1단계 자유 건축 · 조건형 자유 설계"
+    mode_name = "2단계 조건 건축 · 정밀 설계" if issue["mode"] == MODE_UNIQUE else "1단계 도면 연습하기"
     st.caption(mode_name)
     identity_columns = st.columns(2)
     identity = [
@@ -2009,8 +2236,9 @@ def render_request():
     conditions = [
         ("부지 크기", f'{issue["size"]} × {issue["size"]} 칸'),
         ("최대 높이", f'{issue["height_limit"]}층'),
-        ("전체 블록 수", f'{observations["block_count"]}개'),
     ]
+    if issue.get("activity_type") != "drawing":
+        conditions.append(("전체 블록 수", f'{observations["block_count"]}개'))
     condition_columns = st.columns(len(conditions))
     for column, (label, value) in zip(condition_columns, conditions):
         with column:
@@ -2038,16 +2266,38 @@ def render_request():
     )
 
     st.write("")
-    st.markdown("### 🔎 방향별 관찰 자료")
-    st.markdown(
-        '<div class="observation-help">블록 한 칸은 1층이에요. 정사각형의 개수와 색이 채워진 칸을 살펴보고 전체 구조를 추리해 보세요.</div>',
-        unsafe_allow_html=True,
-    )
-    render_issue_observations(issue)
+    if issue.get("activity_type") == "drawing":
+        st.markdown("### 🧊 사선 그림")
+        st.markdown(
+            '<div class="observation-help">앞쪽과 오른쪽 면이 보이는 사선 그림이에요. 가려진 쌓기나무까지 추리해 격자에 높이를 표현해 주세요.</div>',
+            unsafe_allow_html=True,
+        )
+        drawing = build_3d_building(
+            issue["answer"],
+            uirevision=f'drawing_request_{issue["request_id"]}',
+        )
+        st.plotly_chart(
+            drawing,
+            width="stretch",
+            config={"scrollZoom": True, "displayModeBar": True},
+            key=f'drawing_request_{issue["request_id"]}',
+        )
+    else:
+        st.markdown("### 🔎 방향별 관찰 자료")
+        st.markdown(
+            '<div class="observation-help">블록 한 칸은 1층이에요. 정사각형의 개수와 색이 채워진 칸을 살펴보고 전체 구조를 추리해 보세요.</div>',
+            unsafe_allow_html=True,
+        )
+        render_issue_observations(issue)
 
     st.write("")
-    st.markdown("### 🗒️ 의뢰인의 조건")
-    if issue["mode"] == MODE_FREE:
+    st.markdown("### 🗒️ 의뢰 과제")
+    if issue.get("activity_type") == "drawing":
+        st.markdown(
+            '<div class="condition-list">사선 그림을 보고 격자에 높이를 입력해 주세요. 제출하면 틀린 칸을 알려 드릴게요.</div>',
+            unsafe_allow_html=True,
+        )
+    elif issue["mode"] == MODE_FREE:
         required = "".join(
             f"<li>{condition['text']}</li>"
             for condition in issue["required_conditions"]
@@ -2112,12 +2362,25 @@ def render_design_studio():
     st.markdown('<div class="section-kicker">STEP 03 · 나의 건축</div>', unsafe_allow_html=True)
     st.markdown('<div class="section-title">건축 설계실</div>', unsafe_allow_html=True)
     st.markdown(
-        f'<div class="muted-copy">{("2단계 조건 건축" if issue["mode"] == MODE_UNIQUE else "1단계 자유 건축")} · 각 칸의 블록 높이를 정해 의뢰를 완성해 보세요.</div>',
+        f'<div class="muted-copy">{("2단계 조건 건축" if issue["mode"] == MODE_UNIQUE else "1단계 도면 연습하기")} · 사선 그림을 보고 격자에 높이를 표현해 보세요.</div>',
         unsafe_allow_html=True,
     )
     render_request_panel(issue)
     if st.session_state.get("request_popup_open", False):
         render_request_popup()
+
+    if issue.get("activity_type") == "drawing":
+        st.markdown("### 🧊 출제 사선 그림")
+        target_figure = build_3d_building(
+            issue["answer"],
+            uirevision=f'target_{issue["request_id"]}',
+        )
+        st.plotly_chart(
+            target_figure,
+            width="stretch",
+            config={"scrollZoom": False, "displayModeBar": False},
+            key=f'target_drawing_{issue["request_id"]}',
+        )
 
     summary_columns = st.columns(3)
     summary = [
@@ -2259,11 +2522,23 @@ def render_result():
     else:
         st.warning("조금 더 확인해 봐요. 아래 결과를 보고 다시 설계할 수 있어요.")
 
-    st.write(
-        f'{"✅" if result["height_rule"] else "🔎"} 난이도별 높이 조건: '
-        f'{"통과" if result["height_rule"] else "중·상 난이도는 2층 이상 블록이 필요해요."}'
-    )
-    if issue["mode"] == MODE_FREE:
+    if issue.get("activity_type") == "drawing":
+        st.write(
+            f'{"✅" if result["valid"] else "🔎"} 격자 전체 높이: '
+            f'{"모든 칸이 정답과 일치해요" if result["valid"] else "틀린 칸을 확인해 주세요"}'
+        )
+        if result["mismatches"]:
+            st.markdown("### 틀린 칸")
+            for row, column, answer_height, student_height in result["mismatches"]:
+                st.write(
+                    f"앞에서 {row + 1}번째 줄, 왼쪽에서 {column + 1}번째 칸: "
+                    f"내가 입력한 {student_height}층"
+                )
+    elif issue["mode"] == MODE_FREE:
+        st.write(
+            f'{"✅" if result["height_rule"] else "🔎"} 난이도별 높이 조건: '
+            f'{"통과" if result["height_rule"] else "중·상 난이도는 2층 이상 블록이 필요해요."}'
+        )
         st.markdown("### 필수 조건")
         for index, (text, passed) in enumerate(result["required"], start=1):
             st.write(f'{"✅" if passed else "🔎"} 필수 조건 {index}: {text}')
