@@ -236,7 +236,10 @@ def make_maximum_height_condition(height):
 def make_empty_area_condition():
     return {
         "kind": "has_empty",
-        "text": "건축물 안에 빈 공간이 하나 이상 있어야 해요.",
+        "text": (
+            "위에서 보았을 때, 건축물 내부에 쌓기나무가 없는 칸이 하나 이상 있어야 "
+            "해요. 그 칸의 앞, 뒤, 왼쪽, 오른쪽에는 쌓기나무가 있어야 해요."
+        ),
     }
 
 
@@ -285,7 +288,19 @@ def evaluate_condition(building, condition):
     if kind == "maximum_height":
         return max(map(max, building)) == condition["value"]
     if kind == "has_empty":
-        return any(height == 0 for row in building for height in row)
+        size = len(building)
+        for row in range(1, size - 1):
+            for column in range(1, size - 1):
+                if building[row][column] != 0:
+                    continue
+                if (
+                    building[row - 1][column] > 0
+                    and building[row + 1][column] > 0
+                    and building[row][column - 1] > 0
+                    and building[row][column + 1] > 0
+                ):
+                    return True
+        return False
     raise ValueError(f"알 수 없는 건축 조건입니다: {kind}")
 
 
@@ -794,11 +809,27 @@ def receive_new_issue(level):
 
 
 def choose_mode(mode):
+    if mode == MODE_UNIQUE and STAGE_FREE_BUILD not in st.session_state.get("completed_stages", []):
+        st.session_state.stage_access_message = "1단계 자유 건축에서 한 문제 이상 성공하면 2단계에 들어갈 수 있어요."
+        st.session_state.screen = "home"
+        return
     st.session_state.selected_mode = mode
     st.session_state.current_stage = (
         STAGE_FREE_BUILD if mode == MODE_FREE else STAGE_UNIQUE_BUILD
     )
+    st.session_state.stage_access_message = None
     st.session_state.screen = "difficulty"
+
+
+def enter_stage_three():
+    completed = set(st.session_state.get("completed_stages", []))
+    if STAGE_FREE_BUILD not in completed or STAGE_UNIQUE_BUILD not in completed:
+        st.session_state.stage_access_message = "1단계와 2단계를 각각 한 문제 이상 성공해야 3단계에 들어갈 수 있어요."
+        st.session_state.screen = "home"
+        return
+    st.session_state.current_stage = STAGE_COMPLETE_FREE
+    st.session_state.stage_access_message = None
+    st.session_state.screen = "stage3"
 
 
 def choose_difficulty():
@@ -851,7 +882,7 @@ def reset_to_home():
     st.session_state.selected_mode = MODE_FREE
     st.session_state.selected_difficulty = "하"
     st.session_state.current_stage = STAGE_FREE_BUILD
-    st.session_state.completed_stages = []
+    # 처음으로와 다시 도전하기에서는 완료 기록을 지우지 않는다.
     st.session_state.answer_structure = None
     st.session_state.current_issue = None
     st.session_state.user_building = []
@@ -860,6 +891,7 @@ def reset_to_home():
     st.session_state.request_panel_open = False
     st.session_state.request_popup_open = False
     st.session_state.request_checklist = {}
+    st.session_state.stage_access_message = None
     st.session_state.reset_3d_camera = uuid.uuid4().hex
 
 
@@ -1344,45 +1376,59 @@ def render_home():
                 )
     st.write("")
     st.markdown("### 🧭 3단계 건축 프로그램")
+    completed = set(st.session_state.get("completed_stages", []))
+    stage1_done = STAGE_FREE_BUILD in completed
+    stage2_done = STAGE_UNIQUE_BUILD in completed
+    stage3_unlocked = stage1_done and stage2_done
+    access_message = st.session_state.get("stage_access_message")
+    if access_message:
+        st.info(access_message)
     free_column, unique_column, locked_column = st.columns(3)
     with free_column:
+        status = "완료" if stage1_done else "이용 가능"
         st.markdown(
             '<div class="info-card"><div class="info-title">1단계 자유 건축</div>'
-            '<div class="info-copy">필수 조건을 모두 만족하는 여러 모양을 자유롭게 설계해요.</div></div>',
+            f'<div class="info-copy">상태: {status}<br>필수 조건을 모두 만족하는 여러 모양을 자유롭게 설계해요.</div></div>',
             unsafe_allow_html=True,
         )
         st.button(
-            "1단계 자유 건축 시작  →",
+            "1단계 자유 건축 시작  →" if not stage1_done else "1단계 다시 이용하기  →",
             use_container_width=True,
             on_click=choose_mode,
             args=(MODE_FREE,),
             key="choose_free_mode",
         )
     with unique_column:
+        status = "완료" if stage2_done else "이용 가능" if stage1_done else "잠금 상태"
+        lock_reason = "" if stage1_done else "<br>1단계에서 한 문제 이상 성공하면 이용할 수 있어요."
         st.markdown(
             '<div class="info-card"><div class="info-title">2단계 조건 건축</div>'
-            '<div class="info-copy">도면과 조건을 분석해 정답이 하나뿐인 건축물을 찾아요.</div></div>',
+            f'<div class="info-copy">상태: {status}{lock_reason}<br>도면과 조건을 분석해 정답이 하나뿐인 건축물을 찾아요.</div></div>',
             unsafe_allow_html=True,
         )
         st.button(
-            "2단계 조건 건축 시작  →",
+            "2단계 조건 건축 시작  →" if stage1_done else "잠금 해제 대기",
             type="primary",
             use_container_width=True,
             on_click=choose_mode,
             args=(MODE_UNIQUE,),
             key="choose_unique_mode",
+            disabled=not stage1_done,
         )
     with locked_column:
+        status = "이용 가능" if stage3_unlocked else "잠금 상태"
+        lock_reason = "" if stage3_unlocked else "<br>1단계와 2단계에서 각각 한 문제 이상 성공해야 이용할 수 있어요."
         st.markdown(
             '<div class="info-card"><div class="info-title">3단계 완전 자유 건축</div>'
-            '<div class="info-copy">1·2단계를 완료한 뒤 이름과 설계 의도를 발표하는 심화 단계예요.</div></div>',
+            f'<div class="info-copy">상태: {status}{lock_reason}<br>완전 자유 건축과 발표 준비를 하는 심화 단계예요.</div></div>',
             unsafe_allow_html=True,
         )
         st.button(
-            "추후 공개 예정",
+            "3단계 열기  →" if stage3_unlocked else "잠금 해제 대기",
             use_container_width=True,
-            disabled=True,
+            on_click=enter_stage_three,
             key="stage_complete_locked",
+            disabled=not stage3_unlocked,
         )
 
 
@@ -2266,6 +2312,23 @@ def render_result():
         )
 
 
+def render_stage_three():
+    render_brand()
+    st.markdown('<div class="section-kicker">STEP 03 · 심화 활동</div>', unsafe_allow_html=True)
+    st.markdown('<div class="section-title">완전 자유 건축 준비실</div>', unsafe_allow_html=True)
+    st.markdown(
+        '<div class="muted-copy">1단계와 2단계를 모두 완료해 3단계가 열렸어요. 지금은 완전 자유 건축 기능을 준비하는 단계예요.</div>',
+        unsafe_allow_html=True,
+    )
+    st.info("이 화면에서는 의뢰 조건이나 숨겨진 정답 없이 자유 건축 기능을 추후 추가할 예정이에요.")
+    st.button(
+        "처음으로",
+        use_container_width=True,
+        on_click=reset_to_home,
+        key="reset_home_stage3",
+    )
+
+
 def main():
     st.set_page_config(
         page_title="공간 추론 건축소",
@@ -2279,6 +2342,7 @@ def main():
     st.session_state.setdefault("selected_mode", MODE_FREE)
     st.session_state.setdefault("current_stage", STAGE_FREE_BUILD)
     st.session_state.setdefault("completed_stages", [])
+    st.session_state.setdefault("stage_access_message", None)
     st.session_state.setdefault("request_checklist", {})
     st.session_state.setdefault("validation_result", None)
     st.session_state.setdefault("reset_3d_camera", "default-camera")
@@ -2291,6 +2355,7 @@ def main():
         "request": render_request,
         "design": render_design_studio,
         "result": render_result,
+        "stage3": render_stage_three,
     }
     screens[st.session_state.screen]()
 
