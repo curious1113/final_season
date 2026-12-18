@@ -656,6 +656,8 @@ def receive_new_issue(level):
     ]
     st.session_state.user_building_request_id = issue["request_id"]
     st.session_state.validation_result = None
+    st.session_state.request_panel_open = False
+    st.session_state.request_popup_open = False
 
 
 def choose_mode(mode):
@@ -945,6 +947,51 @@ def add_page_styles():
             color: #71817b;
             font-size: .82rem;
             text-align: center;
+        }
+        .request-panel {
+            margin: 0 0 1.25rem;
+            border: 1px solid #dce5de;
+            border-radius: 1rem;
+            background: rgba(255, 255, 255, .92);
+            box-shadow: 0 8px 20px rgba(39, 62, 53, .06);
+            overflow: hidden;
+        }
+        .request-panel-header {
+            display: flex;
+            align-items: center;
+            gap: .85rem;
+            padding: .9rem 1rem;
+        }
+        .client-avatar {
+            display: grid;
+            flex: 0 0 3.2rem;
+            width: 3.2rem;
+            height: 3.2rem;
+            place-items: center;
+            border: 2px solid #d9e5dc;
+            border-radius: 50%;
+            background: #edf4ed;
+            font-size: 1.9rem;
+        }
+        .request-panel-title {
+            color: #29473d;
+            font-size: 1.05rem;
+            font-weight: 700;
+        }
+        .request-panel-summary {
+            margin-top: .15rem;
+            color: #71817b;
+            font-size: .88rem;
+        }
+        .request-panel-body {
+            padding: 0 1rem 1rem;
+            border-top: 1px solid #edf1ed;
+        }
+        .request-dialog-card {
+            padding: .9rem;
+            border: 1px solid #e1e8e3;
+            border-radius: .75rem;
+            background: #f8faf7;
         }
         .building-grid div.stButton {
             display: flex;
@@ -1461,6 +1508,20 @@ def reset_3d_camera():
     st.session_state.reset_3d_camera = uuid.uuid4().hex
 
 
+def toggle_request_panel():
+    st.session_state.request_panel_open = not st.session_state.get(
+        "request_panel_open", False
+    )
+
+
+def open_request_popup():
+    st.session_state.request_popup_open = True
+
+
+def close_request_popup():
+    st.session_state.request_popup_open = False
+
+
 def render_observation_grid(cells, chart_key):
     figure = build_observation_figure(cells)
     st.plotly_chart(
@@ -1469,6 +1530,128 @@ def render_observation_grid(cells, chart_key):
         config={"displayModeBar": False, "staticPlot": True},
         key=chart_key,
     )
+
+
+def render_request_details(issue, key_prefix):
+    observations = issue["observations"]
+    st.markdown(
+        f"""
+        <div class="request-dialog-card">
+            <b>📬 의뢰 내용</b><br>
+            안녕하세요, 의뢰인 {issue["client"]}입니다.
+            {with_object_particle(issue["place"])} 쌓기나무로 만들어 주세요.
+            부지는 {issue["size"]}×{issue["size"]}칸이고,
+            최대 높이는 {issue["height_limit"]}층이에요.
+        </div>
+        """,
+        unsafe_allow_html=True,
+    )
+    st.write("")
+    condition_columns = st.columns(4)
+    condition_values = [
+        ("난이도", f'{issue["level"]}'),
+        ("부지", f'{issue["size"]}×{issue["size"]}'),
+        ("최대 높이", f'{issue["height_limit"]}층'),
+        ("전체 블록", f'{observations["block_count"]}개'),
+    ]
+    for column, (label, value) in zip(condition_columns, condition_values):
+        with column:
+            st.markdown(
+                f"""
+                <div class="condition-card">
+                    <div class="condition-label">{label}</div>
+                    <div class="condition-value">{value}</div>
+                </div>
+                """,
+                unsafe_allow_html=True,
+            )
+    st.write("")
+    st.markdown("### 관찰 도면")
+    view_columns = st.columns(3)
+    with view_columns[0]:
+        render_height_observation(
+            "앞에서 본 모습",
+            "왼쪽에서 오른쪽 순서",
+            observations["front"],
+            f"{key_prefix}_front",
+        )
+    with view_columns[1]:
+        render_height_observation(
+            "오른쪽에서 본 모습",
+            "앞쪽에서 뒤쪽 순서",
+            observations["side"],
+            f"{key_prefix}_side",
+        )
+    with view_columns[2]:
+        render_top_observation(
+            observations["top"],
+            f"{key_prefix}_top",
+        )
+    st.write("")
+    st.markdown("### 건축 조건")
+    for index, condition in enumerate(issue["conditions"], start=1):
+        st.markdown(f"{index}. {condition['text']}")
+
+
+@st.dialog("건축 의뢰서", width="large", dismissible=True, on_dismiss=close_request_popup)
+def render_request_popup():
+    issue = st.session_state.current_issue
+    request_id = issue["request_id"]
+    render_request_details(issue, f"dialog_{request_id}")
+    st.write("")
+    st.markdown("### 조건 확인 체크리스트")
+    for index, condition in enumerate(issue["conditions"], start=1):
+        st.checkbox(
+            condition["text"],
+            key=f"request_check_{request_id}_{index}",
+        )
+    st.button(
+        "닫기",
+        type="primary",
+        use_container_width=True,
+        on_click=close_request_popup,
+        key=f"close_request_popup_{request_id}",
+    )
+
+
+def render_request_panel(issue):
+    panel_open = st.session_state.get("request_panel_open", False)
+    st.markdown('<div class="request-panel">', unsafe_allow_html=True)
+    st.markdown(
+        f"""
+        <div class="request-panel-header">
+            <div class="client-avatar">👷</div>
+            <div>
+                <div class="request-panel-title">{issue["client"]} 님의 건축 의뢰</div>
+                <div class="request-panel-summary">{issue["level"]} 난이도 · {issue["size"]}×{issue["size"]} 부지 · 최대 {issue["height_limit"]}층</div>
+            </div>
+        </div>
+        """,
+        unsafe_allow_html=True,
+    )
+    st.markdown("</div>", unsafe_allow_html=True)
+    action_left, action_right = st.columns([1, 2])
+    with action_left:
+        st.button(
+            "의뢰서 접기" if panel_open else "의뢰서 펼치기",
+            use_container_width=True,
+            on_click=toggle_request_panel,
+            key=f"toggle_request_panel_{issue['request_id']}",
+        )
+    with action_right:
+        st.button(
+            "의뢰서 크게 보기",
+            type="primary",
+            use_container_width=True,
+            on_click=open_request_popup,
+            key=f"open_request_popup_{issue['request_id']}",
+        )
+    if panel_open:
+        with st.container(border=True):
+            render_request_details(
+                issue,
+                f"panel_{issue['request_id']}",
+            )
 
 
 def render_request():
@@ -1585,6 +1768,10 @@ def render_design_studio():
         f'<div class="muted-copy">{("유일해 모드" if issue["mode"] == MODE_UNIQUE else "자유 설계 모드")} · 각 칸의 블록 높이를 정해 의뢰를 완성해 보세요.</div>',
         unsafe_allow_html=True,
     )
+    render_request_panel(issue)
+    if st.session_state.get("request_popup_open", False):
+        render_request_popup()
+
     summary_columns = st.columns(3)
     summary = [
         ("난이도", f'{issue["level"]} 난이도'),
@@ -1751,6 +1938,8 @@ def main():
     st.session_state.setdefault("selected_mode", MODE_FREE)
     st.session_state.setdefault("validation_result", None)
     st.session_state.setdefault("reset_3d_camera", "default-camera")
+    st.session_state.setdefault("request_panel_open", False)
+    st.session_state.setdefault("request_popup_open", False)
 
     screens = {
         "home": render_home,
