@@ -46,7 +46,7 @@ STAGE_COMPLETE_FREE = "3"
 SEARCH_NODE_LIMIT = 500000
 
 STAGE1_DIFFICULTIES = {
-    "하": {"size": 4, "height": 2, "occupied_height": 2},
+    "하": {"size": 4, "height": 2, "occupied_height": None},
     "중": {"size": 5, "height": 3, "occupied_height": None},
     "상": {"size": 6, "height": 4, "occupied_height": None},
 }
@@ -57,6 +57,28 @@ def create_structure(level, previous_structure=None):
     settings = DIFFICULTIES[level]
     size = settings["size"]
     height_limit = settings["height"]
+    if level == "하":
+        while True:
+            structure = [
+                [random.randint(0, 2) for _ in range(size)]
+                for _ in range(size)
+            ]
+            has_two_level = any(height == 2 for row in structure for height in row)
+            is_new_structure = (
+                not previous_structure
+                or structure != previous_structure["heights"]
+            )
+            if has_two_level and is_new_structure:
+                break
+        return {
+            "level": level,
+            "size": size,
+            "height_limit": height_limit,
+            "actual_height": 2,
+            "heights": structure,
+            "observations": calculate_observations(structure),
+        }
+
     minimum_actual_height = 1 if level == "하" else 2
     possible_heights = list(range(minimum_actual_height, height_limit + 1))
     if previous_structure and previous_structure["level"] == level:
@@ -97,8 +119,8 @@ def calculate_observations(structure):
 
 
 def meets_height_rule(building, level):
-    """중·상 난이도는 적어도 한 칸이 2층 이상인지 확인한다."""
-    return level == "하" or max(map(max, building)) >= 2
+    """하 난이도는 최소 2층 1칸, 중·상도 적어도 2층 이상을 요구한다."""
+    return max(map(max, building)) >= 2
 
 
 def with_object_particle(noun):
@@ -854,8 +876,17 @@ def create_stage1_drawing_issue(level, previous_issue=None):
         if level == "하":
             for row in range(size):
                 for column in range(size):
-                    building[row][column] = 2 if random.random() < 0.72 else 0
-            if max(map(max, building)) != 2:
+                    if random.random() < 0.68:
+                        building[row][column] = random.choice((1, 2))
+            occupied = [
+                value
+                for row in building
+                for value in row
+                if value > 0
+            ]
+            if len(occupied) < 4:
+                continue
+            if set(occupied) != {1, 2}:
                 continue
         elif level == "중":
             for row in range(size):
@@ -1482,6 +1513,47 @@ def add_page_styles():
             font-size: .78rem;
             text-align: center;
         }
+        .stage-next-message {
+            margin: 1.2rem 0 .75rem;
+            padding: .9rem 1rem;
+            border: 2px solid #4f8a67;
+            border-radius: .8rem;
+            background: #edf7ef;
+            color: #1f6a45;
+            font-size: 1.15rem;
+            font-weight: 800;
+            text-align: center;
+        }
+        .stage3-shape-note {
+            margin: .55rem 0 0;
+            color: #1f6a45;
+            font-size: 1rem;
+            font-weight: 800;
+            line-height: 1.55;
+            text-align: left;
+        }
+        [data-testid="stTextInput"] label,
+        [data-testid="stTextArea"] label {
+            color: #111111 !important;
+            -webkit-text-fill-color: #111111 !important;
+            font-size: 1.05rem;
+            font-weight: 800;
+        }
+        [data-testid="stTextInput"] input,
+        [data-testid="stTextArea"] textarea {
+            background: #dfe8e2 !important;
+            color: #20332a !important;
+            -webkit-text-fill-color: #20332a !important;
+            border: 1px solid #b4c3b8 !important;
+            border-radius: .65rem;
+        }
+        [data-testid="stTextInput"] input:focus,
+        [data-testid="stTextArea"] textarea:focus {
+            border: 2px solid #32644f !important;
+            background: #e8efe9 !important;
+            color: #20332a !important;
+            -webkit-text-fill-color: #20332a !important;
+        }
         div.stButton > button {
             min-height: 2.8rem;
             border: 1px solid #aebcb4;
@@ -1525,9 +1597,43 @@ def add_page_styles():
         }
         [data-testid="stRadio"] label {
             font-weight: 700;
+            color: #111111 !important;
+            -webkit-text-fill-color: #111111 !important;
+            font-size: 1.08rem;
         }
         [data-testid="stRadio"] > div {
             gap: .65rem;
+        }
+        [data-testid="stRadio"] [role="radio"] {
+            width: 1.35rem;
+            height: 1.35rem;
+            min-width: 1.35rem;
+            min-height: 1.35rem;
+            border: 2px solid #4f6659 !important;
+            background: #ffffff !important;
+            opacity: 1 !important;
+        }
+        [data-testid="stRadio"] [role="radio"][aria-checked="true"] {
+            border: 2px solid #32644f !important;
+            background: #32644f !important;
+            box-shadow: inset 0 0 0 3px #ffffff;
+            opacity: 1 !important;
+        }
+        [data-testid="stRadio"] [role="radiogroup"] label {
+            margin: 0;
+            padding: .65rem .9rem;
+            border: 1px solid #aebcb4;
+            border-radius: .75rem;
+            background: #fffdf7;
+            color: #111111 !important;
+            -webkit-text-fill-color: #111111 !important;
+            cursor: pointer;
+        }
+        [data-testid="stRadio"] [role="radiogroup"] label:has([aria-checked="true"]) {
+            border: 2px solid #32644f;
+            background: #e8f1ea;
+            color: #111111 !important;
+            -webkit-text-fill-color: #111111 !important;
         }
         [data-testid="stCheckbox"] {
             min-height: 2.8rem;
@@ -1732,7 +1838,7 @@ def render_difficulty():
     for column, (level, settings) in zip(columns, level_settings.items()):
         if is_drawing_stage:
             detail = (
-                "모든 점유 칸은 2층이에요."
+                "점유 칸은 1층 또는 2층이에요."
                 if level == "하"
                 else "1~3층을 관찰해요."
                 if level == "중"
@@ -2654,6 +2760,11 @@ def render_result():
         st.markdown("### 의뢰인의 조건 확인")
         for index, (text, passed) in enumerate(result["conditions"], start=1):
             st.write(f'{"✅" if passed else "🔎"} 조건 {index}: {text}')
+        if result["valid"]:
+            st.markdown(
+                '<div class="stage-next-message">문제를 더 풀거나, 나만의 건축물을 만들어 봐요</div>',
+                unsafe_allow_html=True,
+            )
 
     retry_column, next_column, reset_column, challenge_column = st.columns(4)
     with retry_column:
@@ -2690,12 +2801,21 @@ def render_result():
                 disabled=not result["valid"],
             )
         else:
-            st.button(
-                "다시 도전하기",
-                use_container_width=True,
-                on_click=retry_current_issue,
-                key="retry_new_request",
-            )
+            if result["valid"]:
+                st.button(
+                    "자유건축하러 가기",
+                    use_container_width=True,
+                    type="primary",
+                    on_click=enter_stage_three,
+                    key="go_free_build_stage",
+                )
+            else:
+                st.button(
+                    "다시 도전하기",
+                    use_container_width=True,
+                    on_click=retry_current_issue,
+                    key="retry_new_request",
+                )
 
 
 def render_stage_three():
@@ -2763,6 +2883,10 @@ def render_stage_three():
             use_container_width=True,
             on_click=reset_3d_camera,
             key="reset_stage3_3d",
+        )
+        st.markdown(
+            '<div class="stage3-shape-note">처음에는 블록이 직사각형처럼 보이지만 층수를 추가할 수록 정사각형으로 변해요</div>',
+            unsafe_allow_html=True,
         )
 
     st.write("")
