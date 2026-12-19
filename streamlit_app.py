@@ -1124,6 +1124,17 @@ def retry_current_issue():
     st.session_state.screen = "request"
 
 
+def go_to_stage_two_difficulty():
+    if STAGE_FREE_BUILD not in st.session_state.get("completed_stages", []):
+        st.session_state.stage_access_message = "도면 연습하기에서 한 문제 이상 성공하면 2단계로 이동할 수 있어요."
+        st.session_state.screen = "result"
+        return
+    st.session_state.selected_mode = MODE_UNIQUE
+    st.session_state.current_stage = STAGE_UNIQUE_BUILD
+    st.session_state.stage_access_message = None
+    st.session_state.screen = "difficulty"
+
+
 def add_page_styles():
     st.markdown(
         """
@@ -2669,12 +2680,22 @@ def render_result():
             key="reset_home_result",
         )
     with challenge_column:
-        st.button(
-            "다시 도전하기",
-            use_container_width=True,
-            on_click=retry_current_issue,
-            key="retry_new_request",
-        )
+        if issue.get("activity_type") == "drawing":
+            st.button(
+                "다음 단계",
+                use_container_width=True,
+                type="primary",
+                on_click=go_to_stage_two_difficulty,
+                key="go_stage_two",
+                disabled=not result["valid"],
+            )
+        else:
+            st.button(
+                "다시 도전하기",
+                use_container_width=True,
+                on_click=retry_current_issue,
+                key="retry_new_request",
+            )
 
 
 def render_stage_three():
