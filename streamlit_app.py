@@ -1076,6 +1076,51 @@ def logout_admin():
     st.session_state.screen = "home"
 
 
+def submit_stage3_artwork():
+    st.session_state.stage3_submitted = True
+
+
+def open_stage3_reset_dialog():
+    st.session_state.stage3_reset_confirm_open = True
+
+
+def close_stage3_reset_dialog():
+    st.session_state.stage3_reset_confirm_open = False
+
+
+def confirm_stage3_reset():
+    st.session_state.stage3_building = [[0] * 8 for _ in range(8)]
+    st.session_state.stage3_submitted = False
+    st.session_state.stage3_reset_confirm_open = False
+    st.session_state.reset_3d_camera = uuid.uuid4().hex
+
+
+@st.dialog("블록 초기화", width="small", dismissible=True)
+def render_stage3_reset_dialog():
+    st.markdown(
+        '<div style="font-size:1.08rem;font-weight:700;color:#20332a;">'
+        '정말 모든 블록을 삭제하고 격자와 3D 미리 보기의 숫자를 0으로 초기화할까요?'
+        '</div>',
+        unsafe_allow_html=True,
+    )
+    yes_column, no_column = st.columns(2)
+    with yes_column:
+        st.button(
+            "예",
+            type="primary",
+            use_container_width=True,
+            on_click=confirm_stage3_reset,
+            key="confirm_stage3_reset",
+        )
+    with no_column:
+        st.button(
+            "아니오",
+            use_container_width=True,
+            on_click=close_stage3_reset_dialog,
+            key="cancel_stage3_reset",
+        )
+
+
 def choose_difficulty():
     st.session_state.selected_difficulty = st.session_state.difficulty_choice
     receive_new_issue(st.session_state.selected_difficulty)
@@ -1553,6 +1598,9 @@ def add_page_styles():
             background: #e8efe9 !important;
             color: #20332a !important;
             -webkit-text-fill-color: #20332a !important;
+        }
+        [data-testid="stTextInput"] input {
+            height: 3.25rem;
         }
         div.stButton > button {
             min-height: 2.8rem;
@@ -2820,6 +2868,8 @@ def render_result():
 
 def render_stage_three():
     render_brand()
+    if st.session_state.get("stage3_reset_confirm_open", False):
+        render_stage3_reset_dialog()
     if st.session_state.get("admin_authenticated", False):
         st.caption("🔐 관리자 모드")
     st.markdown('<div class="section-kicker">STEP 03 · 심화 활동</div>', unsafe_allow_html=True)
@@ -2846,8 +2896,14 @@ def render_stage_three():
         for display_row in range(8):
             row = 7 - display_row
             columns = st.columns([0.8] + [1] * 8)
+            if row == 0:
+                row_label = "앞부분"
+            elif row == 7:
+                row_label = "뒷부분"
+            else:
+                row_label = f"{row + 1}번째 줄"
             columns[0].markdown(
-                f"<div class='grid-axis-label'>앞에서<br>{row + 1}번째<br>줄</div>",
+                f"<div class='grid-axis-label'>{row_label}</div>",
                 unsafe_allow_html=True,
             )
             for column in range(8):
@@ -2884,6 +2940,12 @@ def render_stage_three():
             on_click=reset_3d_camera,
             key="reset_stage3_3d",
         )
+        st.button(
+            "블록 초기화하기",
+            use_container_width=True,
+            on_click=open_stage3_reset_dialog,
+            key="open_stage3_reset",
+        )
         st.markdown(
             '<div class="stage3-shape-note">처음에는 블록이 직사각형처럼 보이지만 층수를 추가할 수록 정사각형으로 변해요</div>',
             unsafe_allow_html=True,
@@ -2891,17 +2953,19 @@ def render_stage_three():
 
     st.write("")
     st.markdown("### 작품 정보")
+    st.text_input("학생 이름", key="stage3_student_name")
     st.text_input("건축물 이름", key="stage3_building_name")
     st.text_input("건축물의 용도", key="stage3_building_purpose")
     st.text_area("설계 의도 및 설명", key="stage3_building_description", height=100)
     st.session_state.stage3_work = {
         "building": [row[:] for row in building],
+        "student_name": st.session_state.stage3_student_name,
         "name": st.session_state.stage3_building_name,
         "purpose": st.session_state.stage3_building_purpose,
         "description": st.session_state.stage3_building_description,
     }
 
-    action_columns = st.columns(2)
+    action_columns = st.columns(3)
     with action_columns[0]:
         st.button(
             "처음으로",
@@ -2910,6 +2974,14 @@ def render_stage_three():
             key="reset_home_stage3",
         )
     with action_columns[1]:
+        st.button(
+            "선생님께 제출하기",
+            type="primary",
+            use_container_width=True,
+            on_click=submit_stage3_artwork,
+            key="submit_stage3_artwork",
+        )
+    with action_columns[2]:
         if st.session_state.get("admin_authenticated", False):
             st.button(
                 "관리자 모드 종료",
@@ -2918,6 +2990,8 @@ def render_stage_three():
                 on_click=logout_admin,
                 key="logout_admin",
             )
+    if st.session_state.get("stage3_submitted", False):
+        st.success("✓ 선생님께 전송했어요")
 
 
 def main():
@@ -2943,11 +3017,15 @@ def main():
     st.session_state.setdefault("admin_login_open", False)
     st.session_state.setdefault("admin_error", None)
     st.session_state.setdefault("stage3_building", [[0] * 8 for _ in range(8)])
+    st.session_state.setdefault("stage3_student_name", "")
     st.session_state.setdefault("stage3_building_name", "")
     st.session_state.setdefault("stage3_building_purpose", "")
     st.session_state.setdefault("stage3_building_description", "")
+    st.session_state.setdefault("stage3_submitted", False)
+    st.session_state.setdefault("stage3_reset_confirm_open", False)
     st.session_state.setdefault("stage3_work", {
         "building": [[0] * 8 for _ in range(8)],
+        "student_name": "",
         "name": "",
         "purpose": "",
         "description": "",
