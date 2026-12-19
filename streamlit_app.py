@@ -1055,15 +1055,7 @@ def increment_building_cell(request_id, row, column, height_limit):
     if st.session_state.get("user_building_request_id") != request_id:
         return
     building = [values[:] for values in st.session_state.user_building]
-    issue = st.session_state.get("current_issue")
-    if (
-        issue
-        and issue.get("activity_type") == "drawing"
-        and issue["level"] == "하"
-    ):
-        building[row][column] = 0 if building[row][column] == 2 else 2
-    else:
-        building[row][column] = (building[row][column] + 1) % (height_limit + 1)
+    building[row][column] = (building[row][column] + 1) % (height_limit + 1)
     st.session_state.user_building = building
     st.session_state.validation_result = None
 
@@ -1436,18 +1428,38 @@ def add_page_styles():
             width: 3.5rem;
             height: 3.5rem;
             padding: 0;
-            border: 1px solid #cbd8ce;
+            border: 2px solid #90a79a;
             border-radius: .55rem;
-            background: #fff;
-            color: #29473d;
-            font-size: 1.05rem;
+            background: #fffdf7 !important;
+            color: #111111 !important;
+            -webkit-text-fill-color: #111111 !important;
+            font-size: 1.15rem;
             font-weight: 700;
             line-height: 1;
         }
+        .building-grid div.stButton > button *,
+        .st-key-building_grid div.stButton > button *,
+        [key*="cell_"] button *,
+        [key*="stage3_cell_"] button * {
+            color: #111111 !important;
+            -webkit-text-fill-color: #111111 !important;
+        }
+        .st-key-building_grid div.stButton > button,
+        [data-testid="stButton"] button {
+            background: #fffdf7 !important;
+            color: #111111 !important;
+            -webkit-text-fill-color: #111111 !important;
+        }
+        [data-testid="stButton"]:has(button[kind="primary"]) button,
+        [data-testid="stButton"] button[kind="primary"] {
+            background: #32644f !important;
+            color: #ffffff !important;
+            -webkit-text-fill-color: #ffffff !important;
+        }
         .building-grid div.stButton > button:hover {
             border-color: #32644f;
-            color: #244f3d;
-            background: #edf4ed;
+            color: #111111 !important;
+            background: #e8f1ea !important;
         }
         .grid-direction {
             color: #527362;
@@ -2487,7 +2499,6 @@ def render_design_studio():
     )
     student_building = st.session_state.user_building
     size = issue["size"]
-    swatches = ["⬜", "🟩", "🟨", "🟧", "🟥"]
     board = st.columns([1, 4, 1])[1]
     with board:
         with st.container(border=True, key="building_grid"):
@@ -2515,7 +2526,7 @@ def render_design_studio():
                 for column in range(size):
                     height = student_building[row][column]
                     columns[column + 1].button(
-                        f"{swatches[height]} {height}",
+                        str(height),
                         key=f'cell_{issue["request_id"]}_{row}_{column}',
                         help=(
                             f"앞에서 {row_number}번째 줄, 왼쪽에서 {column + 1}번째 칸 · "
