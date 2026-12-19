@@ -1181,7 +1181,6 @@ def reset_to_home():
     st.session_state.selected_mode = MODE_FREE
     st.session_state.selected_difficulty = "하"
     st.session_state.current_stage = STAGE_FREE_BUILD
-    # 처음으로와 다시 도전하기에서는 완료 기록을 지우지 않는다.
     st.session_state.answer_structure = None
     st.session_state.current_issue = None
     st.session_state.user_building = []
@@ -1194,15 +1193,14 @@ def reset_to_home():
     st.session_state.reset_3d_camera = uuid.uuid4().hex
 
 
-def retry_current_issue():
-    level = st.session_state.selected_difficulty
-    receive_new_issue(level)
-    st.session_state.screen = "request"
-
-
 def go_to_stage_two_difficulty():
-    if STAGE_FREE_BUILD not in st.session_state.get("completed_stages", []):
-        st.session_state.stage_access_message = "도면 연습하기에서 한 문제 이상 성공하면 2단계로 이동할 수 있어요."
+    result = st.session_state.get("validation_result")
+    if (
+        not result
+        or not result.get("valid")
+        or STAGE_FREE_BUILD not in st.session_state.get("completed_stages", [])
+    ):
+        st.toast("한 문제 이상을 풀어야 넘어갈 수 있어요", duration=1)
         st.session_state.screen = "result"
         return
     st.session_state.selected_mode = MODE_UNIQUE
@@ -2578,7 +2576,7 @@ def render_request():
         )
 
     st.write("")
-    again_column, design_column, retry_column, reset_column = st.columns(4)
+    again_column, design_column, reset_column = st.columns(3)
     with again_column:
         st.button(
             "🔄 의뢰 다시 받기",
@@ -2595,13 +2593,6 @@ def render_request():
             on_click=go_to,
             args=("design",),
             key="go_to_design",
-        )
-    with retry_column:
-        st.button(
-            "다시 도전하기",
-            use_container_width=True,
-            on_click=retry_current_issue,
-            key="retry_from_request",
         )
     with reset_column:
         st.button(
@@ -2741,7 +2732,7 @@ def render_design_studio():
             key=f"reset_3d_{issue['request_id']}",
         )
     st.write("")
-    request_column, retry_column, reset_column = st.columns(3)
+    request_column, reset_column = st.columns(2)
     with request_column:
         st.button(
             "← 의뢰서 다시 보기",
@@ -2749,13 +2740,6 @@ def render_design_studio():
             on_click=go_to,
             args=("request",),
             key="back_to_request",
-        )
-    with retry_column:
-        st.button(
-            "다시 도전하기",
-            use_container_width=True,
-            on_click=retry_current_issue,
-            key="retry_from_design",
         )
     with reset_column:
         st.button(
@@ -2824,7 +2808,7 @@ def render_result():
         )
     with next_column:
         st.button(
-            "다음 의뢰 받기  →",
+            "다른 의뢰 받기  →",
             type="primary",
             use_container_width=True,
             on_click=receive_next_issue,
@@ -2846,7 +2830,7 @@ def render_result():
                 type="primary",
                 on_click=go_to_stage_two_difficulty,
                 key="go_stage_two",
-                disabled=not result["valid"],
+                disabled=False,
             )
         else:
             if result["valid"]:
@@ -2856,13 +2840,6 @@ def render_result():
                     type="primary",
                     on_click=enter_stage_three,
                     key="go_free_build_stage",
-                )
-            else:
-                st.button(
-                    "다시 도전하기",
-                    use_container_width=True,
-                    on_click=retry_current_issue,
-                    key="retry_new_request",
                 )
 
 
